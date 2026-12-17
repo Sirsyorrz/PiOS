@@ -1,6 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { SessionSummary } from "@pios/protocol";
-import { ClientProvider, useClient, useSupervisorState } from "./client-provider.tsx";
+import {
+  ClientProvider,
+  useClient,
+  useLiveTerminals,
+  useSupervisorState,
+} from "./client-provider.tsx";
 import {
   activeMachine,
   deviceRevoked,
@@ -21,7 +26,7 @@ import { SessionList } from "./components/session-list.tsx";
 import { SettingsView } from "./components/settings-view.tsx";
 import { loadSettings, saveSettings, SettingsProvider, type Settings } from "./settings.ts";
 import { adoptSandboxMachine } from "./sandbox.ts";
-import { loadDrafts, saveDrafts, type Draft } from "./drafts.ts";
+import { isEmptyDraft, loadDrafts, saveDrafts, type Draft } from "./drafts.ts";
 import { useUnreadMarks } from "./seen.ts";
 import { useAttentionReport } from "./attention.ts";
 import { useLaunchSession } from "./launch-session.ts";
@@ -84,6 +89,7 @@ function Workspace({ machine, settings, onSettingsChange, onForget }: {
 }) {
   const client = useClient();
   const state = useSupervisorState();
+  const shells = useLiveTerminals();
   const { activeId, setActiveId } = useLaunchSession(machine);
   const seen = useUnreadMarks(machine.id, state.sessions, state.sync === "synced", activeId);
 
@@ -131,6 +137,15 @@ function Workspace({ machine, settings, onSettingsChange, onForget }: {
     const kept = drafts.filter((d) => !live.has(d.id));
     if (kept.length !== drafts.length) updateDrafts(kept);
   }, [state.sessions, drafts]);
+
+  // An empty draft left behind holds no work; keeping it would only pile up
+  // "New session" rows. Also runs at launch for ones left by earlier visits.
+  useEffect(() => {
+    const kept = drafts.filter(
+      (d) => d.id === activeId || !isEmptyDraft(d.id, client.outbox.list(d.id).length),
+    );
+    if (kept.length !== drafts.length) updateDrafts(kept);
+  }, [activeId]);
 
   // A rewind branches into a session of its own, so the app follows it there
   // and leaves the conversation it came from in the list, intact.
@@ -268,6 +283,7 @@ function Workspace({ machine, settings, onSettingsChange, onForget }: {
           drafts={drafts}
           activeId={activeId}
           seen={seen}
+          shells={shells}
           query={search}
           loading={state.transport === "connected" && state.sessions.length === 0}
           hasMore={state.hasMoreSessions}
