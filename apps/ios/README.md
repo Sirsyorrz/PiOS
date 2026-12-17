@@ -31,6 +31,24 @@ xcodebuild -project PiOS.xcodeproj -scheme PiOS \
 For a device build set `DEVELOPMENT_TEAM` in `project.yml` (or pass it to
 `xcodebuild`). Bundle id is `dev.pios.app`.
 
+## Build and run (Linux, x86Sim)
+
+[x86Sim](https://github.com/x86sim/x86sim) runs Apple's iOS simulator runtime
+on Linux and builds `project.yml` directly (XcodeGen, then Swift Build). Its
+`x86sim dev setup` needs an Xcode 27.x `.xip` for the SDK. Simulator only:
+real devices, TestFlight and releases stay on a Mac.
+
+```sh
+x86sim aot --device pios sim start && x86sim --phone pios wait home 300
+pnpm sandbox --no-web                    # prints a `native` pairing link
+x86sim dev run apps/ios --phone pios     # build, install, launch
+x86sim --phone pios screenshot out.png 3 # in points
+x86sim aot --device pios sim stop
+```
+
+The simulator reaches the host's `127.0.0.1`, so pair with
+`http://127.0.0.1:4311` and the token from the printed link.
+
 ## Pair
 
 Run `pios-server pair` on the machine. Then either:
