@@ -56,3 +56,5 @@ No pi reimplementation, no permission/approval layer, no network management.
   no section numbers, no references to `spec.md` or `plan.md` from source.
   Code must read standalone; docs move, code stays.
 - No git write actions unless asked.
+- Before opening a PR, follow `CONTRIBUTING.md` (checks to run, PR format,
+  screenshots for UI changes).
