@@ -16,21 +16,44 @@ final class ImageCache {
 
     func image(_ key: String) -> UIImage? { cache.object(forKey: key as NSString) }
 
+    private var sizes: [String: CGSize] = [:]
+
+    /// Read once per image: a JPEG's header can be far into its base64.
+    func pixelSize(of image: ImageContent, key: String) -> CGSize? {
+        if let size = sizes[key] { return size }
+        guard let size = image.pixelSize else { return nil }
+        let cg = CGSize(width: size.width, height: size.height)
+        sizes[key] = cg
+        return cg
+    }
+
     func store(_ image: UIImage, key: String, bytes: Int) {
         cache.setObject(image, forKey: key as NSString, cost: bytes)
     }
 }
 
 /// An image block: inline base64, or a ref fetched from the daemon with the
-/// device token. Space is reserved from the reported size when there is one.
+/// device token. Space is reserved at the image's own size when it is known,
+/// and a decoded image is drawn at once, so a row that scrolls back into
+/// view is not laid out twice.
 struct ImageContentView: View {
     let image: ImageContent
     var maxHeight: CGFloat = 320
     @Environment(AppModel.self) private var model
-    @State private var loaded: UIImage? = nil
+    @State private var loaded: UIImage?
     @State private var failed = false
 
-    private var key: String { image.ref ?? "inline:\(image.data.count):\(image.data.prefix(64))" }
+    init(image: ImageContent, maxHeight: CGFloat = 320) {
+        self.image = image
+        self.maxHeight = maxHeight
+        _loaded = State(initialValue: ImageCache.shared.image(Self.key(image)))
+    }
+
+    private var key: String { Self.key(image) }
+
+    private static func key(_ image: ImageContent) -> String {
+        image.ref ?? "inline:\(image.data.count):\(image.data.prefix(64))"
+    }
 
     var body: some View {
         Group {
@@ -57,23 +80,29 @@ struct ImageContentView: View {
                 Label("Image unavailable", systemImage: "photo.badge.exclamationmark")
                     .font(.caption)
                     .foregroundStyle(Theme.muted)
+            } else if let size = ImageCache.shared.pixelSize(of: image, key: key) {
+                // The box the image will take, so it lands without moving
+                // anything.
+                placeholder
+                    .aspectRatio(size.width / size.height, contentMode: .fit)
+                    .frame(maxHeight: maxHeight)
             } else {
-                RoundedRectangle(cornerRadius: 12)
-                    .fill(Theme.hover)
-                    .aspectRatio(aspect, contentMode: .fit)
+                placeholder
+                    .aspectRatio(4 / 3, contentMode: .fit)
                     .frame(maxHeight: min(maxHeight, 160))
-                    .overlay(ProgressView())
             }
         }
         .task(id: key) { await load() }
     }
 
-    private var aspect: CGFloat {
-        guard let width = image.width, let height = image.height, height > 0 else { return 4 / 3 }
-        return width / height
+    private var placeholder: some View {
+        RoundedRectangle(cornerRadius: 12)
+            .fill(Theme.hover)
+            .overlay(ProgressView())
     }
 
     private func load() async {
+        if loaded != nil { return }
         if let cached = ImageCache.shared.image(key) {
             loaded = cached
             return

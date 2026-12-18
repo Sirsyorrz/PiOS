@@ -11,17 +11,26 @@ struct ToolCardView: View {
     var blocked = false
     @AppStorage("pios.expandTools") private var expandDone = false
     @State private var open: Bool?
+    @Environment(\.transcriptReader) private var reader
 
     var body: some View {
         // A running tool is the live edge of the turn, so its output shows
         // while produced; a manual toggle is the reader's and sticks.
         let isOpen = open ?? (tool.status == .running || expandDone)
+        // Opened only because it runs: shows the end of its output in a
+        // fixed number of lines, so the card neither grows down the screen
+        // while it runs nor drops the transcript by all of it when it
+        // finishes and folds.
+        let live = open == nil && tool.status == .running && !expandDone
         let headline = toolHeadline(tool.args)
         let images = tool.resultImages
 
         VStack(alignment: .leading, spacing: 4) {
             Button {
-                withAnimation(.snappy(duration: 0.18)) { open = !isOpen }
+                let open = !isOpen
+                TranscriptReader.toggle(reader) {
+                    withAnimation(.snappy(duration: 0.18)) { self.open = open }
+                }
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: toolSymbol(tool.toolName))
@@ -76,13 +85,18 @@ struct ToolCardView: View {
                     let rest = leftoverArgs(tool.args)
                     if !rest.isEmpty { OutputWell(text: rest, color: Theme.muted) }
                     let output = tool.resultText
-                    OutputWell(text: output.isEmpty ? placeholder : clip(output), color: tool.isError ? Theme.error : Theme.text)
+                    OutputWell(
+                        text: output.isEmpty ? placeholder : live ? lastLines(output, liveLines) : clip(output),
+                        color: tool.isError ? Theme.error : Theme.text
+                    )
                 }
                 .padding(.leading, 12)
                 .overlay(alignment: .leading) { Rectangle().fill(Theme.line).frame(width: 2) }
             }
         }
     }
+
+    private let liveLines = 8
 
     private var placeholder: String {
         tool.status == .abandoned ? "(no result: the run ended first)" : tool.status == .running ? "(no output yet)" : "(no output)"

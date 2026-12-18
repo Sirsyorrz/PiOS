@@ -1,6 +1,6 @@
 import Foundation
 
-public enum ViewItem: Identifiable, Sendable {
+public enum ViewItem: Identifiable, Equatable, Sendable {
     /// `entryId` exists only once the entry is persisted.
     case message(key: String, message: AgentMessage, entryId: String?, failedAttempts: Int)
     /// History before here was summarised for the model; it is still shown.

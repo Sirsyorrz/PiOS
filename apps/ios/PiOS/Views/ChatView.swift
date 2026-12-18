@@ -29,6 +29,9 @@ struct ChatView: View {
     /// The first row before an older page was asked for, kept on screen
     /// when the page lands above it.
     @State private var olderAnchor: String?
+    /// The first row of the laid-out tail, held while the reader is away
+    /// from it.
+    @State private var tailHead: String?
     @FocusState private var composing: Bool
 
     var body: some View {
@@ -42,23 +45,18 @@ struct ChatView: View {
 
         ScrollViewReader { proxy in
             ScrollView {
-                let split = tailStart(view.items.count)
+                let split = tailSplit(view.items)
                 VStack(alignment: .leading, spacing: Theme.turnGap) {
                     if view.hasOlder || split > 0 {
-                        // History, laid out only as it scrolls into view.
-                        LazyVStack(alignment: .leading, spacing: Theme.turnGap) {
-                            if view.hasOlder {
-                                Button("Load earlier messages") {
-                                    olderAnchor = view.items.first?.id
-                                    model.client.loadOlderEntries(sessionId)
-                                }
-                                .buttonStyle(GhostButtonStyle())
-                                .frame(maxWidth: .infinity)
-                            }
-                            ForEach(view.items[..<split]) { item in
-                                TranscriptItem(item: item, view: view, sessionId: sessionId, cwd: cwd)
-                            }
+                        HistoryStack(
+                            rows: view.items[..<split].map { TranscriptItem(item: $0, view: view, sessionId: sessionId, cwd: cwd) },
+                            hasOlder: view.hasOlder
+                        ) {
+                            olderAnchor = view.items.first?.id
+                            model.client.loadOlderEntries(sessionId)
                         }
+                        .equatable()
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { tail.update(history: $0) }
                     }
                     // The tail, always laid out. A lazy stack only estimates
                     // the rows it has not measured, and with long replies the
@@ -67,7 +65,7 @@ struct ChatView: View {
                     // short, and a finished reply moved the reader. Measured
                     // rows put the end where it really is.
                     ForEach(view.items[split...]) { item in
-                        TranscriptItem(item: item, view: view, sessionId: sessionId, cwd: cwd)
+                        TranscriptItem(item: item, view: view, sessionId: sessionId, cwd: cwd).equatable()
                     }
                     if let bash = view.bash {
                         BashRunView(run: bash) { model.client.abortBash(sessionId) }
@@ -87,20 +85,25 @@ struct ChatView: View {
                         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { y in
                             setAtBottom(y <= composerTop + bottomSlack)
                         }
-                        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .scrollView).maxY } action: { tail.update($0) }
+                        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { tail.update(bottom: $0) }
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
                 .frame(maxWidth: 760)
                 .frame(maxWidth: .infinity)
             }
-            .defaultScrollAnchor(.bottom)
+            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { tail.top = $0 }
+            .onChange(of: atBottom) { _, atBottom in
+                let split = tailStart(view.items.count)
+                tailHead = atBottom || split >= view.items.count ? nil : view.items[split].id
+            }
             .onChange(of: view.items.first?.id) { _, first in
                 guard let anchor = olderAnchor, first != anchor else { return }
                 olderAnchor = nil
                 proxy.scrollTo(anchor, anchor: .top)
             }
             .scrollsToBottom(on: toBottom, proxy: proxy, id: bottomId, tail: tail)
+            .environment(\.transcriptReader, tail)
             .scrollDismissesKeyboard(.interactively)
             .background(Theme.bg)
             // The dock floats over the transcript, which reads through it.
@@ -112,6 +115,7 @@ struct ChatView: View {
                     onSent: { toBottom += 1 },
                     onComposerTop: { composerTop = $0 }
                 )
+                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { tail.update(edge: $0) }
             }
             // Over the whole chat rather than hung off the dock: outside the
             // dock's bounds it would not take taps, and inside them it would
@@ -222,6 +226,17 @@ struct ChatView: View {
     }
 
     private let bottomId = "bottom"
+
+    /// Where the laid-out tail starts. It moves on only while the reader is
+    /// at the end, where the bottom anchor holds the screen still: rows that
+    /// move into the history are estimated rather than measured, and with
+    /// the reader below them that estimate threw the screen by thousands of
+    /// points, or to the end.
+    private func tailSplit(_ items: [ViewItem]) -> Int {
+        let natural = tailStart(items.count)
+        guard !atBottom, let tailHead, let held = items.firstIndex(where: { $0.id == tailHead }) else { return natural }
+        return min(held, natural)
+    }
 
     private var covered: Bool {
         !model.path.isEmpty || model.drawerOpen || model.showSettings || model.pickerStart != nil
@@ -336,31 +351,86 @@ extension View {
         if #available(iOS 18.0, *) {
             modifier(EdgeScroll(request: request, tail: tail, target: id))
         } else {
-            onChange(of: request) { withAnimation { proxy.scrollTo(id, anchor: .bottom) } }
+            defaultScrollAnchor(.bottom)
+                .onChange(of: request) { withAnimation { proxy.scrollTo(id, anchor: .bottom) } }
         }
     }
 }
 
-/// Where the transcript's last line is, measured on the laid-out sentinel.
+/// A row opening or closing at the reader's hand grows or shrinks below its
+/// header, which stays under the finger, rather than pushing the transcript
+/// up from the end.
+enum TranscriptReader {
+    /// The transcript stops holding the end first, and the row changes on
+    /// the next turn of the run loop, once the scroll view anchors at the
+    /// top: changed together, the size change still anchored at the end.
+    @MainActor
+    static func toggle(_ reader: TailProbe?, _ change: @escaping @MainActor () -> Void) {
+        guard let reader else { return change() }
+        reader.rowToggling()
+        DispatchQueue.main.async { change() }
+    }
+}
+
+extension EnvironmentValues {
+    /// Rows tell the transcript they are opening or closing through this.
+    @Entry var transcriptReader: TailProbe?
+}
+
+/// Where the transcript's last line is against the dock's top edge, both
+/// measured on screen.
 ///
 /// The scroll view's own content size cannot answer this: a lazy stack
 /// estimates the rows it has not laid out, and with long replies the
 /// estimate is off by thousands of points in either direction. Only a row
-/// that is actually on screen has a real position.
+/// that is actually on screen has a real position. Scroll geometry is no
+/// ruler either: whether its container size leaves out the bar and dock
+/// insets changes between iOS releases, and reading it the wrong way put
+/// the tail a dock's height away from where it was.
 ///
 /// A plain class, not observed: the sentinel moves on every scroll frame,
 /// and re-rendering the transcript for each one would be the cost of reading
 /// it.
 @MainActor
 final class TailProbe {
-    /// The sentinel's bottom edge in the scroll view; nil before it is first
-    /// laid out.
-    private(set) var bottom: CGFloat?
+    private var bottom: CGFloat?
+    private var edge: CGFloat?
+    private var history: CGRect?
+    /// The scroll view's top edge on screen.
+    var top: CGFloat = 0
     var changed: () -> Void = {}
+    /// The history above the screen changed height by this much.
+    var historyResized: (CGFloat) -> Void = { _ in }
+    /// A row is about to open or close at the reader's hand.
+    var rowToggling: () -> Void = {}
 
-    func update(_ bottom: CGFloat?) {
+    /// Content below the visible area; negative is blank space past the
+    /// end. Nil before both have been laid out.
+    var below: CGFloat? {
+        guard let bottom, let edge else { return nil }
+        return bottom - edge
+    }
+
+    func update(bottom: CGFloat) {
         guard bottom != self.bottom else { return }
         self.bottom = bottom
+        changed()
+    }
+
+    /// A lazy stack re-estimates the rows it has not laid out whenever it
+    /// is laid out again, and it corrects the scroll offset for that only
+    /// while it is on screen. Below it, in the tail, the reader would see
+    /// every new estimate as a jump.
+    func update(history new: CGRect) {
+        defer { history = new }
+        guard let old = history, abs(new.height - old.height) >= 0.5, old.maxY <= top, abs(new.minY - old.minY) < 0.5
+        else { return }
+        historyResized(new.height - old.height)
+    }
+
+    func update(edge: CGFloat) {
+        guard edge != self.edge else { return }
+        self.edge = edge
         changed()
     }
 }
@@ -382,21 +452,34 @@ private struct EdgeScroll: ViewModifier {
     @State private var phase: ScrollPhase = .idle
     /// Only the user's own scrolling changes this; layout shifts do not.
     @State private var following = true
-    /// Bottom edge of the visible content, above the dock. Exact, unlike
-    /// the content size.
-    @State private var visibleBottom: CGFloat?
     @State private var pending = false
+    @State private var retrying = false
     @State private var burst = Burst()
+    @State private var toggledAt = Date.distantPast
+    /// The last scroll offset seen. A plain box: it changes on every frame
+    /// of a scroll, and is only read when the history resizes.
+    @State private var offsetBox = OffsetBox()
+    private var offset: CGFloat {
+        get { offsetBox.value }
+        nonmutating set { offsetBox.value = newValue }
+    }
 
     func body(content: Content) -> some View {
         content
+            .defaultScrollAnchor(.bottom, for: .initialOffset)
+            .defaultScrollAnchor(.bottom, for: .alignment)
+            // Held at the end only while following it: anywhere else, a
+            // row that opens grows down from where it is.
+            .defaultScrollAnchor(following ? .bottom : .top, for: .sizeChanges)
             .scrollPosition($position)
             .onScrollPhaseChange { _, new in
                 phase = new
                 schedule()
             }
             .onScrollGeometryChange(for: Viewport.self, of: Viewport.init) { _, viewport in
-                visibleBottom = viewport.visibleBottom
+                // Scrolling to a point counts from the top inset; the
+                // geometry's offset counts from the content's top.
+                offset = viewport.offset + viewport.insetTop
                 schedule()
             }
             .onChange(of: request) {
@@ -404,7 +487,11 @@ private struct EdgeScroll: ViewModifier {
                 burst = Burst()
                 withAnimation { position.scrollTo(id: target, anchor: .bottom) }
             }
-            .onAppear { tail.changed = { schedule() } }
+            .onAppear {
+                tail.changed = { schedule() }
+                tail.historyResized = { holdReader(by: $0) }
+                tail.rowToggling = { stayPut() }
+            }
     }
 
     /// Settles after layout rather than inside it: a correction made from a
@@ -421,9 +508,7 @@ private struct EdgeScroll: ViewModifier {
     }
 
     private func hold() {
-        // Content below the visible area; negative is blank space past the
-        // end. Unknown only before the first layout.
-        let below = tail.bottom.flatMap { bottom in visibleBottom.map { bottom - $0 } }
+        let below = tail.below
         switch phase {
         case .tracking, .interacting, .decelerating:
             let near = below.map { $0 <= bottomSlack } ?? false
@@ -435,6 +520,12 @@ private struct EdgeScroll: ViewModifier {
         default:
             break
         }
+        // Back at the end on its own, as when a row the reader opened there
+        // closes again: follow from here. Not while a toggle is still
+        // landing, or it would follow before the row has grown.
+        if !following, let below, abs(below) <= 1, Date().timeIntervalSince(toggledAt) > 0.6 {
+            following = true
+        }
         let astray: Bool
         if let below {
             astray = below < -1 || (following && below > 1)
@@ -444,36 +535,101 @@ private struct EdgeScroll: ViewModifier {
         guard astray else { return }
         // Each correction is checked again once it has laid out; one that
         // never converges stops here instead of spinning.
-        guard burst.allow() else { return }
+        guard burst.allow() else {
+            // Looked at again once the budget is back, or a burst that ran
+            // out on the last change of a turn would leave the tail short.
+            retry()
+            return
+        }
         position.scrollTo(id: target, anchor: .bottom)
+    }
+
+    /// Moves the offset with the history above the screen, so the rows on
+    /// it stay where they are. At the end the bottom anchor already holds
+    /// them, and a reader's own scroll is left alone.
+    private func holdReader(by delta: CGFloat) {
+        guard !following, phase == .idle, (tail.below ?? 0) > bottomSlack else { return }
+        offset += delta
+        position.scrollTo(y: offset)
+    }
+
+    /// The reader is reading a row, not the end any more. The position's
+    /// target is dropped too: one left on the tail by a scroll to the end
+    /// keeps the tail where it is through any size change.
+    private func stayPut() {
+        if following { following = false }
+        toggledAt = Date()
+        position.scrollTo(y: offset)
+    }
+
+    private func retry() {
+        guard !retrying else { return }
+        retrying = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + Burst.window) {
+            retrying = false
+            schedule()
+        }
     }
 }
 
 /// A short budget of corrections, so one that keeps missing gives up for a
 /// moment rather than spinning.
 private struct Burst {
+    static let window: TimeInterval = 0.5
     var start = Date()
     var count = 0
 
     mutating func allow() -> Bool {
-        if Date().timeIntervalSince(start) > 0.5 { self = Burst() }
+        if Date().timeIntervalSince(start) > Self.window { self = Burst() }
         count += 1
         return count <= 12
     }
 }
 
-/// What the hold is re-checked on: the visible bottom, and any scroll or
-/// change in content height.
+private final class OffsetBox {
+    var value: CGFloat = 0
+}
+
+/// What the hold is re-checked on: any scroll, resize, or change in content
+/// height.
 @available(iOS 18.0, *)
 private struct Viewport: Equatable {
-    var visibleBottom: CGFloat
+    var container: CGSize
+    var insetTop: CGFloat
     var offset: CGFloat
     var height: CGFloat
 
     init(_ geometry: ScrollGeometry) {
-        visibleBottom = geometry.containerSize.height - geometry.contentInsets.bottom
-        offset = geometry.contentOffset.y.rounded()
+        container = geometry.containerSize
+        insetTop = geometry.contentInsets.top
+        offset = geometry.contentOffset.y
         height = geometry.contentSize.height.rounded()
+    }
+}
+
+/// The history above the tail, laid out only as it scrolls into view.
+///
+/// Equal while its rows are, so events at the tail do not rebuild it: each
+/// rebuild has the lazy stack re-estimate the rows it has not laid out, and
+/// re-render every row it holds.
+private struct HistoryStack: View, Equatable {
+    let rows: [TranscriptItem]
+    let hasOlder: Bool
+    let loadOlder: () -> Void
+
+    nonisolated static func == (a: Self, b: Self) -> Bool {
+        a.hasOlder == b.hasOlder && a.rows == b.rows
+    }
+
+    var body: some View {
+        LazyVStack(alignment: .leading, spacing: Theme.turnGap) {
+            if hasOlder {
+                Button("Load earlier messages", action: loadOlder)
+                    .buttonStyle(GhostButtonStyle())
+                    .frame(maxWidth: .infinity)
+            }
+            ForEach(rows, id: \.item.id) { $0 }
+        }
     }
 }
 

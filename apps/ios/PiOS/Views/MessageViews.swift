@@ -3,12 +3,36 @@ import SwiftUI
 import UIKit
 
 /// One row of the transcript.
-struct TranscriptItem: View {
+///
+/// Takes only what the row shows, and compares equal while that is
+/// unchanged, so a streaming turn re-renders the rows it touches rather
+/// than every row on screen. Re-measuring the history's rows on every event
+/// also shifted the lazy stack's estimate of the rows above, which moved
+/// the reader.
+struct TranscriptItem: View, Equatable {
     let item: ViewItem
-    let view: SessionView
+    /// The tool state of this row's calls only.
+    let tools: [String: ToolExecution]
+    let blocked: Bool
+    let running: Bool
     let sessionId: String
     let cwd: String?
     @Environment(AppModel.self) private var model
+
+    init(item: ViewItem, view: SessionView, sessionId: String, cwd: String?) {
+        self.item = item
+        tools = rowTools(item, view.tools)
+        blocked = !view.dialogs.isEmpty
+        // Only a queued prompt shows what the turn is doing.
+        if case .pending = item { running = view.running } else { running = false }
+        self.sessionId = sessionId
+        self.cwd = cwd
+    }
+
+    nonisolated static func == (a: Self, b: Self) -> Bool {
+        a.item == b.item && a.tools == b.tools && a.blocked == b.blocked && a.running == b.running
+            && a.sessionId == b.sessionId && a.cwd == b.cwd
+    }
 
     var body: some View {
         switch item {
@@ -16,17 +40,17 @@ struct TranscriptItem: View {
             if message.role == .assistant {
                 // A context menu would claim the long press that starts a
                 // text selection; `/copy` covers copying the whole reply.
-                MessageView(message: message, tools: view.tools, cwd: cwd, failedAttempts: failedAttempts, blocked: !view.dialogs.isEmpty)
+                MessageView(message: message, tools: tools, cwd: cwd, failedAttempts: failedAttempts, blocked: blocked)
             } else {
-                MessageView(message: message, tools: view.tools, cwd: cwd, failedAttempts: failedAttempts, blocked: !view.dialogs.isEmpty)
+                MessageView(message: message, tools: tools, cwd: cwd, failedAttempts: failedAttempts, blocked: blocked)
                     .contextMenu { menu(message: message, entryId: entryId) }
             }
         case let .compaction(_, tokens):
             TextDivider(text: tokens.map { "Context compacted from \(compactNumber($0)) tokens" } ?? "Context compacted")
         case let .streaming(partial):
-            StreamingView(partial: partial, tools: view.tools, cwd: cwd, blocked: !view.dialogs.isEmpty)
+            StreamingView(partial: partial, tools: tools, cwd: cwd, blocked: blocked)
         case let .pending(entry):
-            PendingView(entry: entry, running: view.running)
+            PendingView(entry: entry, running: running)
         }
     }
 
@@ -43,6 +67,22 @@ struct TranscriptItem: View {
             }
         }
     }
+}
+
+/// The tool executions a row's calls refer to.
+private func rowTools(_ item: ViewItem, _ all: [String: ToolExecution]) -> [String: ToolExecution] {
+    var ids: [String] = []
+    switch item {
+    case let .message(_, message, _, _):
+        for case let .toolCall(call) in message.content { ids.append(call.id) }
+    case let .streaming(partial):
+        for case let .toolCall(id?, _, _, _, _) in partial.content { ids.append(id) }
+    case .compaction, .pending:
+        break
+    }
+    var tools: [String: ToolExecution] = [:]
+    for id in ids { tools[id] = all[id] }
+    return tools
 }
 
 /// An assistant turn is the page, not an object on it: no border, no fill.
@@ -179,6 +219,7 @@ struct ThinkingView: View {
     let text: String
     @AppStorage("pios.showThinking") private var showByDefault = true
     @State private var shown: Bool?
+    @Environment(\.transcriptReader) private var reader
 
     var body: some View {
         let isShown = shown ?? showByDefault
@@ -200,7 +241,12 @@ struct ThinkingView: View {
             Rectangle().fill(isShown ? Theme.line : .clear).frame(width: 2)
         }
         .contentShape(Rectangle())
-        .onTapGesture { withAnimation(.snappy) { shown = !isShown } }
+        .onTapGesture {
+            let shown = !isShown
+            TranscriptReader.toggle(reader) {
+                withAnimation(.snappy) { self.shown = shown }
+            }
+        }
     }
 }
 
@@ -358,4 +404,11 @@ struct OutputWell: View {
 func clip(_ text: String, limit: Int = 6_000) -> String {
     guard text.count > limit else { return text }
     return String(text.prefix(limit)) + "\n... (\(text.count - limit) more characters)"
+}
+
+/// The last `count` lines, under a line saying how many came before.
+func lastLines(_ text: String, _ count: Int) -> String {
+    let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+    guard lines.count > count else { return text }
+    return "... \(lines.count - count) earlier lines\n" + lines.suffix(count).joined(separator: "\n")
 }
