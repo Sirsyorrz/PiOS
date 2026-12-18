@@ -312,19 +312,19 @@ function FileEditor({ access, path, onBrowse, onClose }: {
         <button
           type="button"
           className="ghost icon"
+          aria-label="save to device"
+          onClick={() => setSavingToDevice(true)}
+        >
+          <DownloadIcon />
+        </button>
+        <button
+          type="button"
+          className="ghost icon"
           aria-label="wrap lines"
           aria-pressed={wrap}
           onClick={toggleWrap}
         >
           <WrapIcon />
-        </button>
-        <button
-          type="button"
-          className="ghost icon"
-          aria-label="save to device"
-          onClick={() => setSavingToDevice(true)}
-        >
-          <DownloadIcon />
         </button>
         {file?.editable ? (
           editing ? (
