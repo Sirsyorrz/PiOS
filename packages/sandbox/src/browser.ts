@@ -35,6 +35,11 @@ export class Browser {
   private seq = 0;
   private readonly pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
 
+  /** Where downloads land: inside the throwaway profile, so close() removes them. */
+  get downloadDir(): string {
+    return join(this.profileDir, "downloads");
+  }
+
   private constructor(proc: ChildProcess, socket: WebSocket, profileDir: string) {
     this.proc = proc;
     this.socket = socket;
@@ -80,10 +85,9 @@ export class Browser {
     const browser = new Browser(proc, socket, profileDir);
     await browser.send("Page.enable");
     await browser.send("Runtime.enable");
-    // Downloads land in the throwaway profile, not ~/Downloads, so close() removes them.
     await browser.send("Page.setDownloadBehavior", {
       behavior: "allow",
-      downloadPath: join(profileDir, "downloads"),
+      downloadPath: browser.downloadDir,
     });
     await browser.send("Emulation.setDeviceMetricsOverride", {
       width: viewport.width,
@@ -137,28 +141,47 @@ export class Browser {
     throw new Error(`timed out waiting for ${selector}`);
   }
 
-  /**
-   * Taps the innermost clickable element whose text or label contains `text`.
-   *
-   * Innermost matters: a row's `li` wrapper also contains the text, and
-   * clicking it dispatches an event no handler is listening for. Labels count
-   * too, or an icon-only control could not be reached at all.
-   */
+  async waitGone(selector: string, timeoutMs = 10_000): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const found = await this.eval<boolean>(`!!document.querySelector(${JSON.stringify(selector)})`);
+      if (!found) return;
+      await this.sleep(100);
+    }
+    throw new Error(`timed out waiting for ${selector} to go`);
+  }
+
+  /** Taps the innermost clickable element whose text or label contains `text`. */
   async tapText(text: string): Promise<boolean> {
     return this.eval<boolean>(`(() => {
-      const needle = ${JSON.stringify(text)};
-      const nodes = [...document.querySelectorAll('button, a, [role="button"], .list-row')];
-      const byText = nodes.filter((n) => (n.textContent || '').includes(needle));
-      // Labels are the fallback, never a rival: a row's own delete button is
-      // labelled after the row, and tapping it is not what was asked for.
-      const matches = byText.length
-        ? byText
-        : nodes.filter((n) => (n.getAttribute('aria-label') || '').includes(needle));
-      const hit = matches.findLast((n) => !matches.some((o) => o !== n && n.contains(o)));
+      const hit = ${clickableByText(text)};
       if (!hit) return false;
       hit.click();
       return true;
     })()`);
+  }
+
+  /**
+   * Holds a real mouse button down on what `tapText` would tap, long enough
+   * for a long press to fire, then lets go.
+   *
+   * Real input rather than synthetic events, so the click the browser sends
+   * on release is part of what is tested.
+   */
+  async longPressText(text: string, holdMs = 700): Promise<boolean> {
+    const at = await this.eval<{ x: number; y: number } | null>(`(() => {
+      const hit = ${clickableByText(text)};
+      if (!hit) return null;
+      hit.scrollIntoView({ block: "center" });
+      const box = hit.getBoundingClientRect();
+      return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    })()`);
+    if (!at) return false;
+    const mouse = { ...at, button: "left", clickCount: 1 };
+    await this.send("Input.dispatchMouseEvent", { type: "mousePressed", ...mouse });
+    await this.sleep(holdMs);
+    await this.send("Input.dispatchMouseEvent", { type: "mouseReleased", ...mouse });
+    return true;
   }
 
   async tap(selector: string): Promise<boolean> {
@@ -238,4 +261,26 @@ async function waitForTarget(port: number, timeoutMs = 15_000): Promise<string> 
     await new Promise((resolve) => setTimeout(resolve, 150));
   }
   throw new Error("Chrome did not expose a debugging target");
+}
+
+/**
+ * Page-side expression for the innermost clickable element whose text or
+ * label contains `text`.
+ *
+ * Innermost matters: a row's `li` wrapper also contains the text, and
+ * clicking it dispatches an event no handler is listening for. Labels count
+ * too, or an icon-only control could not be reached at all.
+ */
+function clickableByText(text: string): string {
+  return `(() => {
+    const needle = ${JSON.stringify(text)};
+    const nodes = [...document.querySelectorAll('button, a, [role="button"], .list-row')];
+    const byText = nodes.filter((n) => (n.textContent || '').includes(needle));
+    // Labels are the fallback, never a rival: a row's own delete button is
+    // labelled after the row, and tapping it is not what was asked for.
+    const matches = byText.length
+      ? byText
+      : nodes.filter((n) => (n.getAttribute('aria-label') || '').includes(needle));
+    return matches.findLast((n) => !matches.some((o) => o !== n && n.contains(o))) ?? null;
+  })()`;
 }

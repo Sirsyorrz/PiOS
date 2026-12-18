@@ -1053,9 +1053,10 @@ button.scroll-bottom {
 }
 
 /* A long press on a user turn branches from it, and one on a file row saves
-   it, so the platform's own hold gestures must not claim it first. Safari needs the prefixed property and
-   the callout opt-out, or the hold becomes a selection before the timer
-   fires; `touch-action` keeps the press from being read as a pan. */
+   it, so the platform's own hold gestures must not claim it first. Safari
+   needs the prefixed property and the callout opt-out, or the hold becomes a
+   selection before the timer fires; `pan-y` keeps the list scrolling while
+   leaving no other gesture to the browser. */
 .bubble.user.pressable,
 .list-row.pressable {
   -webkit-touch-callout: none;
