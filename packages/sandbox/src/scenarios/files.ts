@@ -16,6 +16,7 @@ export default scenario("files", {
       repo: {
         base: {
           "README.md": "# sandbox\n\nOpen a file from the header.\n",
+          ".github/workflows/ci.yml": "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n",
           "src/index.ts": "export function main(): number {\n  return 1;\n}\n",
           "src/deep/nested/util.ts": "export const noop = () => {};\n",
           "config.yaml": "name: sandbox\nitems:\n  - one\n  - two\n",

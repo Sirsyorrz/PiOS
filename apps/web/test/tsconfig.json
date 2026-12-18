@@ -1,0 +1,8 @@
+{
+  // The sources' own settings, plus Node for the runner.
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "types": ["node", "vite/client"]
+  },
+  "include": ["./**/*.ts"]
+}

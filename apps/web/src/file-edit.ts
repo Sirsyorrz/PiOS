@@ -1,5 +1,5 @@
 import type { TextFile } from "@pios/protocol";
-import { projectQuery, type FileAccess } from "./files.ts";
+import { authHeaders, fileUrl, projectQuery, type FileAccess } from "./files.ts";
 import { browserStorage } from "./storage.ts";
 
 /** What the daemon says about a file the editor is about to show. */
@@ -22,17 +22,8 @@ export type SaveResult =
   | { ok: false; conflict: true; etag: string }
   | { ok: false; conflict: false; message: string };
 
-function headers(access: FileAccess): Record<string, string> {
-  return { authorization: `Bearer ${access.deviceToken}` };
-}
-
-function fileUrl(access: FileAccess, path: string, extra = ""): string {
-  const base = `${access.baseUrl}/file?${projectQuery(access)}&path=${encodeURIComponent(path)}`;
-  return extra ? `${base}&${extra}` : base;
-}
-
 export async function loadTextFile(access: FileAccess, path: string): Promise<TextFile> {
-  const response = await fetch(fileUrl(access, path, "text=1"), { headers: headers(access) });
+  const response = await fetch(`${fileUrl(access, path)}&text=1`, { headers: authHeaders(access) });
   if (!response.ok) throw new Error(response.status === 404 ? "File not found" : "Unavailable");
   return (await response.json()) as TextFile;
 }
@@ -50,9 +41,9 @@ export async function saveTextFile(
   file: TextFile,
 ): Promise<SaveResult> {
   const query = `eol=${file.eol}&nl=${file.trailingNewline ? "1" : "0"}`;
-  const response = await fetch(fileUrl(access, path, query), {
+  const response = await fetch(`${fileUrl(access, path)}&${query}`, {
     method: "PUT",
-    headers: { ...headers(access), "if-match": file.etag, "content-type": "text/plain" },
+    headers: { ...authHeaders(access), "if-match": file.etag, "content-type": "text/plain" },
     body: text,
   });
   const body = (await response.json().catch(() => null)) as
@@ -70,7 +61,7 @@ export async function loadTree(access: FileAccess, path?: string): Promise<TreeL
   const at = path ? `&path=${encodeURIComponent(path)}` : "";
   const response = await fetch(
     `${access.baseUrl}/dirs?${projectQuery(access)}&files=1${at}`,
-    { headers: headers(access) },
+    { headers: authHeaders(access) },
   );
   if (!response.ok) throw new Error("Unavailable");
   return (await response.json()) as TreeListing;
@@ -79,7 +70,7 @@ export async function loadTree(access: FileAccess, path?: string): Promise<TreeL
 export async function searchFiles(access: FileAccess, query: string): Promise<string[]> {
   const response = await fetch(
     `${access.baseUrl}/files?${projectQuery(access)}&q=${encodeURIComponent(query)}`,
-    { headers: headers(access) },
+    { headers: authHeaders(access) },
   );
   if (!response.ok) throw new Error("Unavailable");
   return ((await response.json()) as { files: string[] }).files;
@@ -104,25 +95,27 @@ export function recallOpenFile(sessionId: string): string | null {
   }
 }
 
-const WRAP_KEY = "pios.editor.wrap.v1";
+/** A yes/no preference kept on the device, on until turned off. */
+function onByDefault(key: string) {
+  return {
+    load: (): boolean => browserStorage.get(key) !== "0",
+    save: (on: boolean): void => browserStorage.set(key, on ? "1" : "0"),
+  };
+}
 
 /** Soft wrap by default: a phone is too narrow to scroll sideways through code. */
-export function loadWrapLines(): boolean {
-  return browserStorage.get(WRAP_KEY) !== "0";
-}
+const wrapLines = onByDefault("pios.editor.wrap.v1");
+export const loadWrapLines = wrapLines.load;
+export const saveWrapLines = wrapLines.save;
 
-export function saveWrapLines(wrap: boolean): void {
-  browserStorage.set(WRAP_KEY, wrap ? "1" : "0");
-}
+/** Shown by default: hiding what is on disk is the surprise, not showing it. */
+const showDotfiles = onByDefault("pios.files.showDotfiles.v1");
+export const loadShowDotfiles = showDotfiles.load;
+export const saveShowDotfiles = showDotfiles.save;
 
-const SHOW_DOTFILES_KEY = "pios.files.showDotfiles.v1";
-
-export function loadShowDotfiles(): boolean {
-  return browserStorage.get(SHOW_DOTFILES_KEY) !== "0";
-}
-
-export function saveShowDotfiles(show: boolean): void {
-  browserStorage.set(SHOW_DOTFILES_KEY, show ? "1" : "0");
+/** A dotfile, or anything inside a dot-directory: hidden by Unix convention. */
+export function isHiddenPath(path: string): boolean {
+  return path.split("/").some((part) => part.startsWith(".") && part !== "." && part !== "..");
 }
 
 /**
