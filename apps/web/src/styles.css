@@ -1958,7 +1958,7 @@ button.scroll-bottom {
 }
 
 /* Kept in the tree rather than removed: `/thinking` opens the select by ref. */
-.chat.composing .composer-options {
+.chat.composing .composer:not(.wrapped) .composer-options {
   flex: 0 0 0;
   max-width: 0;
   opacity: 0;
@@ -1984,29 +1984,30 @@ button.scroll-bottom {
 }
 
 /* Nothing to push apart once the pickers are folded. */
-.chat.composing .composer-actions .spacer {
+.chat.composing .composer:not(.wrapped) .composer-actions .spacer {
   display: none;
 }
 
 /* Typing reflows the dock into one line: the field takes the width the
-   pickers gave up instead of leaving an empty strip under the text. */
-.chat.composing .composer {
+   pickers gave up instead of leaving an empty strip under the text. Once the
+   text wraps the field needs the width more, so it goes back above them. */
+.chat.composing .composer:not(.wrapped) {
   flex-direction: row;
   flex-wrap: wrap;
   align-items: flex-end;
 }
 
-.chat.composing .attachments {
+.chat.composing .composer:not(.wrapped) .attachments {
   flex: 0 0 100%;
 }
 
-.chat.composing .composer textarea {
+.chat.composing .composer:not(.wrapped) textarea {
   flex: 1 1 auto;
   width: auto;
   min-width: 0;
 }
 
-.chat.composing .composer-actions {
+.chat.composing .composer:not(.wrapped) .composer-actions {
   flex: 0 0 auto;
 }
 

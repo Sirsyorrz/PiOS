@@ -29,7 +29,8 @@ private let nativeCommands = [
 /// works and a flaky connection never sends a message twice.
 ///
 /// Input and its controls are one surface, as in the PWA. While typing the
-/// pickers fold away and the field takes their room.
+/// pickers fold away and the field takes their room, until the text wraps:
+/// then the field gets the full width back, above the controls.
 struct ComposerView: View {
     let sessionId: String
     let view: SessionView
@@ -48,9 +49,13 @@ struct ComposerView: View {
     @State private var showLibrary = false
     @State private var showCamera = false
     @State private var fileMatches: [String] = []
+    /// Length the text had when it first wrapped beside the buttons. The full
+    /// width layout holds until the text is shorter again: measured there, the
+    /// same text fits on one line and the two layouts would flip on every key.
+    @State private var wrapAt: Int?
 
     var body: some View {
-        let typing = focused.wrappedValue
+        let typing = focused.wrappedValue && wrapAt == nil
         // One layout or the other, with the same children: the field keeps
         // its identity, and with it the keyboard, across the change.
         let layout = typing
@@ -71,16 +76,25 @@ struct ComposerView: View {
                         .focused(focused)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 8)
+                        // The size, not just the height: a layout change always
+                        // reports, so the text is measured again where it lands.
+                        .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
+                            if wrapAt == nil, wraps(size.height) { wrapAt = text.count }
+                        }
                     actions(typing: typing)
                 }
             }
             .padding(8)
             .glassSurface(cornerRadius: 20)
+            .animation(.snappy(duration: 0.18), value: wrapAt == nil)
         }
         .onAppear {
             text = model.client.takeRewoundText(sessionId) ?? model.composerText(sessionId)
         }
-        .onChange(of: text) { _, value in model.setComposerText(sessionId, value) }
+        .onChange(of: text) { _, value in
+            model.setComposerText(sessionId, value)
+            if let at = wrapAt, value.count < at { wrapAt = nil }
+        }
         .onChange(of: view.presentation.editorText) { _, value in
             if let value { text = value }
         }
@@ -105,6 +119,13 @@ struct ComposerView: View {
     }
 
     private var isShell: Bool { text.hasPrefix("!") }
+
+    /// More than one line at the field's own font, less its vertical padding.
+    /// The fonts are fixed size, so this holds at any Dynamic Type setting.
+    private func wraps(_ height: CGFloat) -> Bool {
+        let font = isShell ? UIFont.monospacedSystemFont(ofSize: 14, weight: .regular) : UIFont.systemFont(ofSize: 15)
+        return height - 16 > font.lineHeight * 1.5
+    }
 
     private var behavior: StreamingBehavior { StreamingBehavior(rawValue: steeringMode) ?? .steer }
 
