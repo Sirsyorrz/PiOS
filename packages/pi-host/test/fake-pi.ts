@@ -235,6 +235,8 @@ async function runTurn(text: string) {
     }
   }
 
+  if (text.includes("TOOL_STORM")) await toolStorm(Number(/TOOL_STORM\s+(\d+)/.exec(text)?.[1] ?? 6));
+
   // pi closes a successful retry only once the next answer has landed.
   let retriedAttempts = 0;
   if (text.includes("RATE_LIMIT")) {
@@ -281,6 +283,74 @@ async function runTurn(text: string) {
   write({ type: "agent_end", messages: [], willRetry: false });
   streaming = false;
   write({ type: "agent_settled" });
+}
+
+/**
+ * A working turn as pi streams it: each step thinks, says a line, calls a
+ * tool whose output grows while it runs, and persists both messages. The
+ * live rows are replaced by entries step after step, which is the churn a
+ * transcript has to keep still under a reader.
+ */
+async function toolStorm(steps: number) {
+  for (let step = 0; step < steps && !aborted; step++) {
+    const toolCallId = `${sessionId}-storm-${Date.now()}-${step}`;
+    const stamp = Date.now();
+    const thinking = `Step ${step + 1}: look at what the last command printed and decide what to run next. `.repeat(2);
+    const line = `Running step ${step + 1} of ${steps}.`;
+    const args = { command: `for i in $(seq 1 ${8 + step * 3}); do echo "step ${step + 1} line $i"; done` };
+    const call = { type: "toolCall", id: toolCallId, name: "bash", arguments: args };
+    const update = (event: Record<string, unknown>) => write({ type: "message_update", assistantMessageEvent: event });
+    write({ type: "message_start", message: { role: "assistant", content: [], timestamp: stamp } });
+    update({ type: "thinking_start", contentIndex: 0 });
+    for (const chunk of thinking.match(/.{1,12}/gs) ?? []) {
+      await sleep(15);
+      update({ type: "thinking_delta", contentIndex: 0, delta: chunk });
+    }
+    update({ type: "thinking_end", contentIndex: 0, content: thinking });
+    update({ type: "text_start", contentIndex: 1 });
+    for (const chunk of line.match(/.{1,6}/gs) ?? []) {
+      await sleep(15);
+      update({ type: "text_delta", contentIndex: 1, delta: chunk });
+    }
+    update({ type: "text_end", contentIndex: 1, content: line });
+    update({ type: "toolcall_start", contentIndex: 2 });
+    const argsText = JSON.stringify(args);
+    for (const chunk of argsText.match(/.{1,10}/gs) ?? []) {
+      await sleep(10);
+      update({ type: "toolcall_delta", contentIndex: 2, delta: chunk });
+    }
+    update({ type: "toolcall_end", contentIndex: 2, toolCall: call });
+    const assistant = {
+      role: "assistant",
+      content: [{ type: "thinking", thinking }, { type: "text", text: line }, call],
+      stopReason: "toolUse",
+      timestamp: stamp,
+    };
+    write({ type: "message_end", message: assistant });
+    addEntry(assistant);
+
+    write({ type: "tool_execution_start", toolCallId, toolName: "bash", args, startedAt: Date.now() });
+    const lines: string[] = [];
+    const total = 8 + step * 3;
+    for (let i = 1; i <= total && !aborted; i++) {
+      await sleep(80);
+      lines.push(`step ${step + 1} line ${i}`);
+      write({
+        type: "tool_execution_update",
+        toolCallId,
+        toolName: "bash",
+        partialResult: { content: [{ type: "text", text: lines.join("\n") }] },
+      });
+    }
+    const content = [{ type: "text", text: lines.join("\n") }];
+    write({ type: "tool_execution_end", toolCallId, toolName: "bash", result: { content }, isError: false });
+    const result = { role: "toolResult", toolCallId, toolName: "bash", content, isError: false, timestamp: Date.now() };
+    write({ type: "message_start", message: result });
+    write({ type: "message_end", message: result });
+    addEntry(result);
+    write({ type: "turn_end", message: assistant, toolResults: [result] });
+    write({ type: "turn_start" });
+  }
 }
 
 const catalogue = [

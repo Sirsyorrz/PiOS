@@ -71,7 +71,7 @@ function screenshot(id: string, path: string, seed: number): EntrySeed[] {
 
 export default scenario("long", {
   description:
-    "A long history with heavy tool images, and one paged several times over, for load, scroll and render cost.",
+    "A long history with heavy tool images, one paged several times over, and a short one, for load, scroll and render cost.",
   active: "sbx-long",
   sessions: [
     {
@@ -84,6 +84,13 @@ export default scenario("long", {
         ...(i % 3 === 0 ? screenshot(`s${i}`, `/tmp/shot${i}.png`, i + 1) : []),
         say(ANSWER),
       ]).flat(),
+    },
+    {
+      // Short enough that every row is laid out, to tell the lazy
+      // history's part in a scroll bug from the rest.
+      id: "sbx-short",
+      name: "short",
+      entries: [user("Start"), say(ANSWER)],
     },
     {
       // Several entry pages deep, so loading older entries has to keep the
