@@ -388,7 +388,7 @@ struct ComposerView: View {
         guard !trimmed.isEmpty || !images.isEmpty else { return }
 
         if images.isEmpty, runNative(trimmed) {
-            text = ""
+            clearInput()
             return
         }
         // `!` runs a shell command into the conversation, `!!` for the reader
@@ -402,7 +402,7 @@ struct ComposerView: View {
             let command = String(trimmed.dropFirst(exclude ? 2 : 1)).trimmingCharacters(in: .whitespaces)
             guard !command.isEmpty else { return }
             if model.client.runBash(sessionId, command, excludeFromContext: exclude) {
-                text = ""
+                clearInput()
             } else {
                 model.toast = "Not connected. Shell commands are never queued."
             }
@@ -410,9 +410,18 @@ struct ComposerView: View {
         }
 
         model.send(sessionId: sessionId, text: trimmed, images: images, behavior: view.running ? (behavior ?? self.behavior) : nil)
-        text = ""
+        clearInput()
         images = []
         onSent()
+    }
+
+    /// The text view commits a pending autocorrection, prediction or marked
+    /// text after the binding is cleared, writing the sent text back (maybe
+    /// corrected, so not comparable). Clear again once that has landed; no
+    /// one types within a single run loop turn.
+    private func clearInput() {
+        text = ""
+        DispatchQueue.main.async { text = "" }
     }
 
     /// True when the input was a phone-side command and has been handled.
