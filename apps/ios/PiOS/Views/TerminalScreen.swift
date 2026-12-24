@@ -51,6 +51,7 @@ struct TerminalScreen: View {
                 } label: {
                     Image(systemName: "ellipsis")
                 }
+                .menuIndicator(.hidden)
             }
         }
         .onAppear {

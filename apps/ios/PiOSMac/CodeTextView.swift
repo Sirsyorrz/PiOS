@@ -29,6 +29,8 @@ struct CodeTextView: NSViewRepresentable {
         view.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         view.isVerticallyResizable = true
         view.setAccessibilityIdentifier("editor")
+        // Before the text, and whatever the size: the default font is as big.
+        view.font = .monospacedSystemFont(ofSize: fontSize, weight: .regular)
         view.string = text
 
         let scroll = NSScrollView()

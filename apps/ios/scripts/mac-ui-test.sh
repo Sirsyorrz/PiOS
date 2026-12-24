@@ -10,6 +10,10 @@ root=$(cd ../.. && pwd)
 mkdir -p build
 rm -rf build/shots build/mac-ui.xcresult
 
+# /var is a link on a Mac, and the daemon compares real paths.
+TMPDIR=$(cd "${TMPDIR:-/tmp}" && pwd -P)
+export TMPDIR
+
 pids=()
 trap 'kill "${pids[@]}" 2>/dev/null || true' EXIT
 

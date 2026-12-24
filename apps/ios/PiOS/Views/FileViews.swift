@@ -201,6 +201,7 @@ struct FileEditorView: View {
             } label: {
                 Image(systemName: "ellipsis")
             }
+            .menuIndicator(.hidden)
         }
     }
 

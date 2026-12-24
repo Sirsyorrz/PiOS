@@ -797,6 +797,11 @@ struct Dock: View {
         .padding(.bottom, dockBottomPadding)
         .frame(maxWidth: 760)
         .frame(maxWidth: .infinity)
+        #if os(macOS)
+        // The transcript ends at the composer: a line showing in the gap
+        // under it reads as a stray one.
+        .background(alignment: .bottom) { Theme.bg.frame(height: dockBottomPadding + 24) }
+        #endif
         .animation(.snappy(duration: 0.18), value: composing.wrappedValue)
     }
 }

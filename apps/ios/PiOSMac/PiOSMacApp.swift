@@ -57,7 +57,7 @@ struct MacRoot: View {
             set: { model.pickerStart = $0?.path }
         )) { start in
             NavigationStack { DirectoryPicker(start: start.path.isEmpty ? nil : start.path) }
-                .sheetSize(width: 520, height: 600)
+                .sheetSize(width: 520, height: 540)
         }
         .sheet(item: $model.viewedImage) { viewed in
             ImageViewer(image: viewed.image).sheetSize(width: 960, height: 680)
