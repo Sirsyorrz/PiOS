@@ -82,7 +82,10 @@ extension View {
     /// The primary action: glass, prominent and tinted with the accent.
     @ViewBuilder
     func primaryButton() -> some View {
-        #if compiler(>=6.2)
+        #if os(macOS)
+        // Prominent glass blacks out a dark label once it is disabled.
+        buttonStyle(FilledButtonStyle())
+        #elseif compiler(>=6.2)
         if #available(iOS 26.0, macOS 26.0, *) {
             buttonStyle(.glassProminent).tint(Theme.accent).foregroundStyle(Theme.onAccent)
         } else {
@@ -96,7 +99,11 @@ extension View {
     /// A secondary icon control: glass where available, ghost otherwise.
     @ViewBuilder
     func glassButton() -> some View {
-        #if compiler(>=6.2)
+        #if os(macOS)
+        // Tinted glass fills with the tint, which would make every button
+        // look like the primary one.
+        buttonStyle(.bordered)
+        #elseif compiler(>=6.2)
         if #available(iOS 26.0, macOS 26.0, *) {
             buttonStyle(.glass).tint(Theme.text)
         } else {
@@ -119,13 +126,18 @@ extension View {
 
 /// The PWA's `.send`: filled accent, dark glyph.
 struct FilledButtonStyle: ButtonStyle {
+    #if os(macOS)
+    private static let size: CGFloat = 30
+    #else
+    private static let size: CGFloat = 36
+    #endif
     @Environment(\.isEnabled) private var enabled
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .foregroundStyle(Theme.onAccent)
             .padding(.horizontal, 12)
-            .frame(minWidth: 36, minHeight: 36)
+            .frame(minWidth: Self.size, minHeight: Self.size)
             .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.accent))
             .opacity(enabled ? (configuration.isPressed ? 0.8 : 1) : 0.4)
     }

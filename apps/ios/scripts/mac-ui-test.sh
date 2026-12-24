@@ -30,6 +30,7 @@ start() {
 start CHAT chat 4321
 start GIT git-dirty 4322
 start MARKDOWN markdown 4323
+start LONG long 4324
 
 xcodegen generate
 status=0
@@ -41,12 +42,15 @@ if [ -d build/mac-ui.xcresult ]; then
   xcrun xcresulttool export attachments --path build/mac-ui.xcresult --output-path build/shots || true
   # The files come out as UUIDs, named only in the manifest.
   python3 - <<'PY' || true
-import json, os
+import json, os, re
 shots = "build/shots"
 for test in json.load(open(f"{shots}/manifest.json")):
     for item in test["attachments"]:
         name = item["suggestedHumanReadableName"].split("_")[0]
-        os.replace(f"{shots}/{item['exportedFileName']}", f"{shots}/{name}.png")
+        path = f"{shots}/{item['exportedFileName']}"
+        # XCTest adds recordings and event logs of its own.
+        if re.match(r"\d\d-|failure-", name): os.replace(path, f"{shots}/{name}.png")
+        else: os.remove(path)
 PY
 fi
 exit $status

@@ -43,16 +43,24 @@ final class TourTests: XCTestCase {
         add(attachment)
     }
 
-    /// Anything showing this, whichever attribute AppKit put it in.
-    private func text(_ containing: String) -> XCUIElement {
-        app.descendants(matching: .any)
-            .matching(NSPredicate(format: "value CONTAINS %@ OR label CONTAINS %@ OR title CONTAINS %@", containing, containing, containing))
-            .firstMatch
+    /// A label on screen, or a reply, whose text view holds it as its value.
+    private func waitForText(_ containing: String, timeout: TimeInterval = 10, file: StaticString = #filePath, line: UInt = #line) {
+        let match = NSPredicate(format: "value CONTAINS %@ OR label CONTAINS %@", containing, containing)
+        let deadline = Date().addingTimeInterval(timeout)
+        repeat {
+            if app.windows.staticTexts.matching(match).firstMatch.exists || app.windows.textViews.matching(match).firstMatch.exists { return }
+            usleep(300_000)
+        } while Date() < deadline
+        XCTFail("no text \(containing)", file: file, line: line)
     }
 
+    private func button(_ containing: String) -> XCUIElement {
+        app.windows.buttons.matching(NSPredicate(format: "label CONTAINS %@", containing)).firstMatch
+    }
+
+    /// A row's label is its title, then its directory.
     private func open(_ title: String) {
-        let row = app.outlines.firstMatch.descendants(matching: .any)
-            .matching(NSPredicate(format: "value BEGINSWITH %@ OR label BEGINSWITH %@", title, title)).firstMatch
+        let row = app.outlines.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title)).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 30), "no session \(title)")
         row.click()
         XCTAssertTrue(composer.waitForExistence(timeout: 10))
@@ -63,14 +71,14 @@ final class TourTests: XCTestCase {
 
     func testPairingScreen() throws {
         start([:])
-        XCTAssertTrue(text("Pair with a machine").waitForExistence(timeout: 15))
+        waitForText("Pair with a machine", timeout: 15)
         shot("00-pairing")
     }
 
     func testChat() throws {
         try launch("CHAT")
         open("api")
-        XCTAssertTrue(text("Tests pass").waitForExistence(timeout: 10))
+        waitForText("Tests pass", timeout: 10)
         shot("02-chat")
 
         // The field has the focus already: Shift Return breaks the line and
@@ -81,7 +89,7 @@ final class TourTests: XCTestCase {
         XCTAssertEqual(composer.value as? String, "first line\nsecond line")
         shot("03-composer")
         app.typeKey(.return, modifierFlags: [])
-        XCTAssertTrue(text("echo: first line").waitForExistence(timeout: 15))
+        waitForText("echo: first line", timeout: 15)
         XCTAssertEqual(composer.value as? String, "")
         shot("04-reply")
 
@@ -100,7 +108,7 @@ final class TourTests: XCTestCase {
         sleep(1)
         shot("06-dialog")
         app.typeKey(.escape, modifierFlags: [])
-        XCTAssertTrue(text("Question waiting").waitForExistence(timeout: 5))
+        waitForText("Question waiting", timeout: 5)
         shot("07-question-put-off")
     }
 
@@ -109,7 +117,7 @@ final class TourTests: XCTestCase {
         open("feature/git-view")
 
         app.typeKey("2", modifierFlags: .command)
-        XCTAssertTrue(text("Staged (").waitForExistence(timeout: 10))
+        waitForText("Staged (", timeout: 10)
         shot("10-git-changes")
         for tab in ["History", "Branches", "Stashes"] {
             let segment = app.radioButtons.matching(NSPredicate(format: "label BEGINSWITH %@ OR title BEGINSWITH %@", tab, tab)).firstMatch
@@ -119,9 +127,9 @@ final class TourTests: XCTestCase {
         }
 
         app.typeKey("3", modifierFlags: .command)
-        XCTAssertTrue(text("notes.md").waitForExistence(timeout: 10))
+        XCTAssertTrue(button("CHANGELOG.md").waitForExistence(timeout: 10))
         shot("12-files")
-        text("notes.md").click()
+        button("CHANGELOG.md").click()
         XCTAssertTrue(app.textViews["editor"].waitForExistence(timeout: 10))
         app.buttons["Edit"].firstMatch.click()
         app.textViews["editor"].click()
@@ -148,21 +156,34 @@ final class TourTests: XCTestCase {
         app.typeKey(.escape, modifierFlags: [])
 
         app.typeKey(",", modifierFlags: .command)
-        XCTAssertTrue(text("Show thinking").waitForExistence(timeout: 5))
+        sleep(2)
+        XCTAssertEqual(app.windows.count, 2, "settings is a window of its own")
         shot("16-settings")
     }
 
     func testMarkdown() throws {
         try launch("MARKDOWN")
-        let row = app.outlines.firstMatch.descendants(matching: .any)
-            .matching(NSPredicate(format: "value CONTAINS 'projects/' OR label CONTAINS 'projects/'")).firstMatch
+        open("markdown")
+        shot("20-markdown")
+    }
+
+    /// Scrolled up with a wheel, which has no gesture phases, the transcript
+    /// stays there instead of snapping back to its end.
+    func testWheelScrollHolds() throws {
+        try launch("LONG")
+        let row = app.outlines.buttons.firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 30))
         row.click()
         XCTAssertTrue(composer.waitForExistence(timeout: 10))
-        sleep(1)
-        shot("20-markdown")
-        app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.4)).scroll(byDeltaX: 0, deltaY: 600)
-        sleep(1)
-        shot("21-markdown-scrolled")
+        sleep(2)
+        shot("30-long")
+        XCTAssertFalse(button("Scroll to latest").exists, "did not open at the end")
+        app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.4)).scroll(byDeltaX: 0, deltaY: 900)
+        sleep(2)
+        shot("31-long-scrolled")
+        XCTAssertTrue(button("Scroll to latest").exists, "snapped back to the end")
+        button("Scroll to latest").click()
+        sleep(2)
+        XCTAssertFalse(button("Scroll to latest").exists)
     }
 }

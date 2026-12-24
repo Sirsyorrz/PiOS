@@ -117,6 +117,7 @@ struct GitView: View {
                             ForEach(GitTab.allCases) { tab in Text(label(tab, status)).tag(tab) }
                         }
                         .pickerStyle(.segmented)
+                        .labelsHidden()
                     }
                     .padding(.horizontal, 16)
 

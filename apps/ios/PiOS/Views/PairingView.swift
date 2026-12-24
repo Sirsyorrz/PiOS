@@ -52,7 +52,7 @@ struct PairingView: View {
             }
 
             Section("Machine") {
-                TextField("https://pios-relay.you.workers.dev", text: $url)
+                TextField("Address", text: $url, prompt: Text(verbatim: "https://pios-relay.you.workers.dev"))
                     .urlKeyboard()
                     .verbatimInput()
                 TextField("Pairing link or token", text: $token)
