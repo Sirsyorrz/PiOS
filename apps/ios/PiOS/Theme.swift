@@ -28,7 +28,12 @@ enum Theme {
     static let radius: CGFloat = 12
 
     /// 15px/1.6 in the PWA; SF's own leading is ~1.2, the rest is spacing.
-    static let body = Font.system(size: 15)
+    #if os(macOS)
+    static let bodySize: CGFloat = 14
+    #else
+    static let bodySize: CGFloat = 15
+    #endif
+    static let body = Font.system(size: bodySize)
     static let bodySpacing: CGFloat = 5
     static func mono(_ size: CGFloat) -> Font { .system(size: size, design: .monospaced) }
 }
@@ -52,7 +57,7 @@ extension View {
     @ViewBuilder
     func glassSurface(cornerRadius: CGFloat, interactive: Bool = false) -> some View {
         #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
+        if #available(iOS 26.0, macOS 26.0, *) {
             glassEffect(
                 interactive ? .regular.interactive() : .regular,
                 in: .rect(cornerRadius: cornerRadius)
@@ -78,7 +83,7 @@ extension View {
     @ViewBuilder
     func primaryButton() -> some View {
         #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
+        if #available(iOS 26.0, macOS 26.0, *) {
             buttonStyle(.glassProminent).tint(Theme.accent).foregroundStyle(Theme.onAccent)
         } else {
             buttonStyle(FilledButtonStyle())
@@ -92,7 +97,7 @@ extension View {
     @ViewBuilder
     func glassButton() -> some View {
         #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
+        if #available(iOS 26.0, macOS 26.0, *) {
             buttonStyle(.glass).tint(Theme.text)
         } else {
             buttonStyle(GhostButtonStyle())
@@ -104,7 +109,11 @@ extension View {
 
     /// Rows and forms on the PWA's background instead of grouped grey.
     func themedList() -> some View {
+        #if os(macOS)
+        formStyle(.grouped).scrollContentBackground(.hidden).background(Theme.bg)
+        #else
         scrollContentBackground(.hidden).background(Theme.bg)
+        #endif
     }
 }
 

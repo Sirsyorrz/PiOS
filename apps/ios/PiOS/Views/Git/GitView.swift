@@ -145,9 +145,9 @@ struct GitView: View {
         }
         .background(Theme.bg)
         .navigationTitle(git.status.map { $0.branch ?? "detached at \($0.head ?? "?")" } ?? "Git")
-        .navigationBarTitleDisplayMode(.inline)
+        .inlineTitle()
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItem(placement: .barTrailing) {
                 if git.busy {
                     ProgressView().controlSize(.small)
                 } else {
@@ -217,6 +217,7 @@ struct SyncBar: View {
                         Image(systemName: "ellipsis").frame(width: 32, height: 32)
                     }
                     .foregroundStyle(Theme.muted)
+                    .plainMenu()
                 }
                 .disabled(git.busy)
                 Text(status.upstream.map { "\($0.name) \u{00B7} \u{2191}\(ahead) \u{2193}\(behind)" }
@@ -317,7 +318,7 @@ struct GitDetailView: View {
         }
         .background(Theme.bg)
         .navigationTitle(title)
-        .navigationBarTitleDisplayMode(.inline)
+        .inlineTitle()
         .toolbar { toolbar }
         .gitConfirmation($confirming, git: git) { _, ok in if ok { dismiss() } }
         .task(id: subject) { await load() }
@@ -325,7 +326,7 @@ struct GitDetailView: View {
 
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
-        ToolbarItem(placement: .topBarTrailing) {
+        ToolbarItem(placement: .barTrailing) {
             switch subject {
             case let .file(path, staged):
                 Button(staged ? "Unstage" : "Stage") { run(staged ? .unstage([path]) : .stage([path])) }
