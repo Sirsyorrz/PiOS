@@ -18,14 +18,8 @@ struct MarkdownText: View {
                 switch segment {
                 case let .prose(blocks):
                     SelectableText(text: renderMarkdown(blocks))
-                case let .table(content):
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        Text(content)
-                            .font(Theme.mono(12.5))
-                            .lineSpacing(3)
-                            .foregroundStyle(Theme.text)
-                            .textSelection(.enabled)
-                    }
+                case let .table(table):
+                    MarkdownTableView(table: table)
                 }
             }
         }
@@ -35,17 +29,17 @@ struct MarkdownText: View {
 
 enum MarkdownSegment {
     case prose([MarkdownBlock])
-    case table(String)
+    case table(MarkdownTable)
 }
 
 func markdownSegments(_ blocks: [MarkdownBlock]) -> [MarkdownSegment] {
     var segments: [MarkdownSegment] = []
     var prose: [MarkdownBlock] = []
     for block in blocks {
-        if case let .table(content) = block {
+        if case let .table(table) = block {
             if !prose.isEmpty { segments.append(.prose(prose)) }
             prose = []
-            segments.append(.table(content))
+            segments.append(.table(table))
         } else {
             prose.append(block)
         }
@@ -104,11 +98,9 @@ func renderMarkdown(_ blocks: [MarkdownBlock]) -> NSAttributedString {
             first.paragraphSpacingBefore = 4
         case let .paragraph(content):
             part = inlineMarkdown(content)
-        case let .table(content):
-            part = NSMutableAttributedString(string: content, attributes: [
-                .font: PlatformFont.monospacedSystemFont(ofSize: 12.5, weight: .regular),
-                .foregroundColor: PlatformColor(Theme.text),
-            ])
+        case .table:
+            // A segment of its own, never part of the prose.
+            continue
         }
         if case .code = block {} else if !last {
             final.paragraphSpacing = gap
@@ -154,6 +146,13 @@ private func applyParagraphStyles(
     }
 }
 
+func parseInlineMarkdown(_ content: String) -> AttributedString {
+    let options = AttributedString.MarkdownParsingOptions(
+        interpretedSyntax: .inlineOnlyPreservingWhitespace, failurePolicy: .returnPartiallyParsedIfPossible
+    )
+    return (try? AttributedString(markdown: content, options: options)) ?? AttributedString(content)
+}
+
 /// Inline markdown in text view attributes, with code spans drawn as in the
 /// PWA: monospaced on a dark well. Links take the text colour and an
 /// underline from `SelectableText`.
@@ -162,10 +161,7 @@ private func inlineMarkdown(
     font: PlatformFont = .systemFont(ofSize: Theme.bodySize),
     color: PlatformColor = PlatformColor(Theme.text)
 ) -> NSMutableAttributedString {
-    let options = AttributedString.MarkdownParsingOptions(
-        interpretedSyntax: .inlineOnlyPreservingWhitespace, failurePolicy: .returnPartiallyParsedIfPossible
-    )
-    let parsed = (try? AttributedString(markdown: content, options: options)) ?? AttributedString(content)
+    let parsed = parseInlineMarkdown(content)
     let result = NSMutableAttributedString()
     for run in parsed.runs {
         let intent = run.inlinePresentationIntent ?? []
@@ -196,7 +192,7 @@ enum MarkdownBlock: Hashable {
     case code(String, String?)
     case heading(Int, String)
     case quote(String)
-    case table(String)
+    case table(MarkdownTable)
     case rule
     case paragraph(String)
 }
@@ -207,7 +203,6 @@ func markdownBlocks(_ text: String) -> [MarkdownBlock] {
     var blocks: [MarkdownBlock] = []
     var paragraph: [String] = []
     var quote: [String] = []
-    var table: [String] = []
     var code: [String]?
     var language: String?
 
@@ -220,13 +215,13 @@ func markdownBlocks(_ text: String) -> [MarkdownBlock] {
             blocks.append(.quote(quote.joined(separator: "\n")))
             quote = []
         }
-        if !table.isEmpty {
-            blocks.append(.table(table.joined(separator: "\n")))
-            table = []
-        }
     }
 
-    for line in text.components(separatedBy: "\n") {
+    let lines = text.components(separatedBy: "\n")
+    var next = 0
+    while next < lines.count {
+        let line = lines[next]
+        next += 1
         let trimmed = line.trimmingCharacters(in: .whitespaces)
         if code != nil {
             if trimmed.hasPrefix("```") {
@@ -259,18 +254,17 @@ func markdownBlocks(_ text: String) -> [MarkdownBlock] {
             continue
         }
         if trimmed.hasPrefix(">") {
-            if !paragraph.isEmpty || !table.isEmpty { flush() }
+            if !paragraph.isEmpty { flush() }
             quote.append(String(trimmed.dropFirst()).trimmingCharacters(in: .whitespaces))
             continue
         }
-        if trimmed.hasPrefix("|") {
-            if !paragraph.isEmpty || !quote.isEmpty { flush() }
-            // The separator row is layout, not content.
-            if trimmed.allSatisfy({ "|-: ".contains($0) }) { continue }
-            table.append(trimmed)
+        if let (table, end) = MarkdownTable.parse(lines, at: next - 1) {
+            flush()
+            blocks.append(.table(table))
+            next = end
             continue
         }
-        if !quote.isEmpty || !table.isEmpty { flush() }
+        if !quote.isEmpty { flush() }
         paragraph.append(listMarker(line))
     }
     if let code { blocks.append(.code(code.joined(separator: "\n"), language)) }
