@@ -117,7 +117,7 @@ final class TourTests: XCTestCase {
         open("feature/git-view")
 
         app.typeKey("2", modifierFlags: .command)
-        waitForText("Staged (", timeout: 10)
+        XCTAssertTrue(button("Stage all").waitForExistence(timeout: 10))
         shot("10-git-changes")
         for tab in ["History", "Branches", "Stashes"] {
             let segment = app.radioButtons.matching(NSPredicate(format: "label BEGINSWITH %@ OR title BEGINSWITH %@", tab, tab)).firstMatch
@@ -178,7 +178,9 @@ final class TourTests: XCTestCase {
         sleep(2)
         shot("30-long")
         XCTAssertFalse(button("Scroll to latest").exists, "did not open at the end")
-        app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.4)).scroll(byDeltaX: 0, deltaY: 900)
+        // One event moves a few lines at most, however large its delta.
+        let transcript = app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.4))
+        for _ in 0 ..< 40 { transcript.scroll(byDeltaX: 0, deltaY: 30) }
         sleep(2)
         shot("31-long-scrolled")
         XCTAssertTrue(button("Scroll to latest").exists, "snapped back to the end")
