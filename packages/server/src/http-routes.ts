@@ -1,10 +1,11 @@
-import { createReadStream, readFileSync, statSync, type Dirent } from "node:fs";
-import { readdir, stat } from "node:fs/promises";
+import { constants, readFileSync, statSync, type Dirent } from "node:fs";
+import { open, readdir, stat, type FileHandle } from "node:fs/promises";
+import { pipeline } from "node:stream/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { homedir } from "node:os";
 import { basename, dirname, extname, join, relative, sep } from "node:path";
 import { sessionDirName, type SessionIndex, type SessionRegistry } from "@pios/pi-host";
-import { WIRE_VERSION } from "@pios/protocol";
+import { FILE_SIZE_HEADER, WIRE_VERSION } from "@pios/protocol";
 import { AuthStore, bearerToken } from "./auth.ts";
 import { gitBranches, gitDiff, gitLog, gitStashes, gitStatus, GitError } from "./git.ts";
 import { gitAction, parseGitAction } from "./git-actions.ts";
@@ -128,7 +129,7 @@ export async function handleRequest(
     // the document request that bootstraps it, and the bundle holds no
     // secrets. Everything it then asks for is authenticated.
     if (req.method === "GET" && !API_PATHS.has(url.pathname) && ctx.config.webDir) {
-      return serveApp(ctx.config.webDir, url, res);
+      return await serveApp(ctx.config.webDir, url, res);
     }
 
     const device = ctx.auth.verify(bearerToken(req.headers.authorization));
@@ -182,28 +183,58 @@ export async function handleRequest(
  * assets are immutable; the document and the service worker never are, or a
  * new build would never reach an installed app.
  */
-function serveApp(webDir: string, url: URL, res: ServerResponse): void {
+async function serveApp(webDir: string, url: URL, res: ServerResponse): Promise<void> {
   const requested = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
   const candidate = containedPath(webDir, requested);
-  const path =
-    candidate && statSync(candidate, { throwIfNoEntry: false })?.isFile()
-      ? candidate
-      : join(webDir, "index.html");
-
-  let stat;
-  try {
-    stat = statSync(path);
-  } catch {
-    return json(res, 404, { error: "not_found" });
-  }
+  const found = candidate && statSync(candidate, { throwIfNoEntry: false })?.isFile();
+  // A bundle an older build asked for is gone, not a deep link. Answered with
+  // the document, the browser runs HTML as a script and the app is blank.
+  if (!found && requested.startsWith("assets/")) return json(res, 404, { error: "not_found" });
+  const path = found ? candidate : join(webDir, "index.html");
 
   const immutable = path.includes(`${sep}assets${sep}`);
+  await sendFile(res, path, immutable ? "public, max-age=31536000, immutable" : "no-cache");
+}
+
+/**
+ * Streams a regular file, or answers 404.
+ *
+ * The length comes from the descriptor the bytes are read through, and the
+ * read stops there, so a file the agent rewrites mid-download cannot be sent
+ * with a length that no longer matches its body.
+ */
+async function sendFile(res: ServerResponse, path: string, cacheControl: string): Promise<void> {
+  const file = await openRegularFile(path);
+  if (!file) return json(res, 404, { error: "not_found" });
+
   res.writeHead(200, {
     "content-type": CONTENT_TYPES[extname(path).toLowerCase()] ?? "application/octet-stream",
-    "content-length": stat.size,
-    "cache-control": immutable ? "public, max-age=31536000, immutable" : "no-cache",
+    "content-length": file.size,
+    [FILE_SIZE_HEADER]: file.size,
+    "cache-control": cacheControl,
   });
-  createReadStream(path).pipe(res);
+  if (file.size === 0) {
+    await file.handle.close();
+    res.end();
+    return;
+  }
+  // `pipeline`, not `pipe`: only it closes the file when the client leaves
+  // mid-download, and leaving is routine rather than a failure to report.
+  await pipeline(file.handle.createReadStream({ end: file.size - 1 }), res).catch(() => {});
+}
+
+/** Non-blocking, so naming a FIFO answers 404 instead of hanging the request. */
+async function openRegularFile(path: string): Promise<{ handle: FileHandle; size: number } | null> {
+  let handle: FileHandle;
+  try {
+    handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
+  } catch {
+    return null;
+  }
+  const stats = await handle.stat().catch(() => null);
+  if (stats?.isFile()) return { handle, size: stats.size };
+  await handle.close();
+  return null;
 }
 
 async function pair(ctx: RouteContext, req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -423,26 +454,8 @@ async function serveFile(ctx: RouteContext, url: URL, res: ServerResponse): Prom
   // the difference would confirm what exists on the machine.
   const path = await projectPath(ctx, url);
   if (!path) return json(res, 404, { error: "not_found" });
-
-  let stat;
-  try {
-    stat = statSync(path);
-  } catch {
-    return json(res, 404, { error: "not_found" });
-  }
-  if (!stat.isFile()) return json(res, 404, { error: "not_found" });
-
-  // Streamed: this is also the download route, and a download can be larger
-  // than the daemon should hold in memory.
-  res.writeHead(200, {
-    "content-type": CONTENT_TYPES[extname(path).toLowerCase()] ?? "application/octet-stream",
-    "content-length": stat.size,
-    // The agent rewrites files under the same path constantly.
-    "cache-control": "no-store",
-  });
-  const stream = createReadStream(path);
-  stream.on("error", () => res.destroy());
-  stream.pipe(res);
+  // Never cached: the agent rewrites files under the same path constantly.
+  await sendFile(res, path, "no-store");
 }
 
 /**
@@ -613,7 +626,7 @@ function cors(req: IncomingMessage, res: ServerResponse): void {
   res.setHeader("vary", "origin");
   res.setHeader("access-control-allow-methods", "GET, POST, PUT, OPTIONS");
   res.setHeader("access-control-allow-headers", "authorization, content-type, if-match");
-  res.setHeader("access-control-expose-headers", "etag");
+  res.setHeader("access-control-expose-headers", `etag, ${FILE_SIZE_HEADER}`);
   res.setHeader("access-control-max-age", "600");
 }
 

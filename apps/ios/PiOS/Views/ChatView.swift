@@ -1,0 +1,873 @@
+import PiOSCore
+import SwiftUI
+import UIKit
+
+/// One session's transcript, banners and composer.
+///
+/// Renders `client.view(sessionId)`, which already merges cached entries,
+/// live events and the outbox; nothing here decides freshness or talks to a
+/// socket.
+struct ChatView: View {
+    let sessionId: String
+    /// Beside the list rather than under a drawer.
+    let docked: Bool
+    @Environment(AppModel.self) private var model
+    @AppStorage("pios.showStats") private var showStats = false
+    @State private var renaming = false
+    @State private var newName = ""
+    @State private var compacting = false
+    @State private var compactNote = ""
+    @State private var allModels = false
+    @State private var showInfo = false
+    @State private var atBottom = true
+    /// Bumped to ask the transcript to scroll to its tail.
+    @State private var toBottom = 0
+    /// Top of the composer on screen. The tail is read against it, and the
+    /// scroll button hangs from it, clear of the status chips above.
+    @State private var composerTop: CGFloat = .infinity
+    @State private var tail = TailProbe()
+    /// The first row before an older page was asked for, kept on screen
+    /// when the page lands above it.
+    @State private var olderAnchor: String?
+    /// The first row of the laid-out tail, held while the reader is away
+    /// from it.
+    @State private var tailHead: String?
+    @FocusState private var composing: Bool
+
+    var body: some View {
+        let view = model.view(sessionId)
+        let summary = model.summary(sessionId)
+        let cwd = model.cwd(sessionId)
+        let isDraft = model.draft(sessionId) != nil && summary == nil
+        let named = sessionTitle(name: summary?.name, cwd: cwd)
+        let title: (String, Bool) = view.presentation.title.map { ($0, false) } ?? (named.text, named.isPath)
+        let state = SessionState.of(summary, running: view.running, interrupting: view.interrupting, blocked: !view.dialogs.isEmpty)
+
+        ScrollViewReader { proxy in
+            ScrollView {
+                let split = tailSplit(view.items)
+                VStack(alignment: .leading, spacing: Theme.turnGap) {
+                    if view.hasOlder || split > 0 {
+                        HistoryStack(
+                            rows: view.items[..<split].map { TranscriptItem(item: $0, view: view, sessionId: sessionId, cwd: cwd) },
+                            hasOlder: view.hasOlder
+                        ) {
+                            olderAnchor = view.items.first?.id
+                            model.client.loadOlderEntries(sessionId)
+                        }
+                        .equatable()
+                    }
+                    // The tail, always laid out. A lazy stack only estimates
+                    // the rows it has not measured, and with long replies the
+                    // estimate is off by screens: the transcript opened in
+                    // blank space past its end, "scroll to latest" stopped
+                    // short, and a finished reply moved the reader. Measured
+                    // rows put the end where it really is.
+                    ForEach(view.items[split...]) { item in
+                        TranscriptItem(item: item, view: view, sessionId: sessionId, cwd: cwd).equatable()
+                            .modifier(AnchorReport(id: item.id))
+                    }
+                    if let bash = view.bash {
+                        BashRunView(run: bash) { model.client.abortBash(sessionId) }
+                    }
+                    if view.running, view.items.last.map({ isIdleTail($0) }) ?? true {
+                        WorkingIndicator(interrupting: view.interrupting, blocked: !view.dialogs.isEmpty)
+                    }
+                    if showStats, !view.running, let stats = model.statsFor(sessionId) {
+                        StatsFooter(stats: stats)
+                    }
+                    // Also the bottom padding, so its bottom edge is the
+                    // content's end and scrolling to it reaches the end.
+                    Color.clear.frame(height: 8).id(bottomId)
+                        // Measured on screen against the dock rather than
+                        // from scroll geometry, so the dock's inset and the
+                        // keyboard need no accounting.
+                        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { y in
+                            setAtBottom(y <= composerTop + bottomSlack)
+                        }
+                        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { tail.update(bottom: $0) }
+                }
+                .coordinateSpace(.named(transcriptSpace))
+                .background(ScrollViewFinder { tail.scrollView = $0 })
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .frame(maxWidth: 760)
+                .frame(maxWidth: .infinity)
+            }
+            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { tail.top = $0 }
+            .onChange(of: atBottom) { _, atBottom in
+                let split = tailStart(view.items.count)
+                tailHead = atBottom || split >= view.items.count ? nil : view.items[split].id
+            }
+            .onChange(of: view.items.first?.id) { _, first in
+                guard let anchor = olderAnchor, first != anchor else { return }
+                olderAnchor = nil
+                proxy.scrollTo(anchor, anchor: .top)
+            }
+            .scrollsToBottom(on: toBottom, proxy: proxy, id: bottomId, tail: tail)
+            .environment(\.transcriptReader, tail)
+            .scrollDismissesKeyboard(.interactively)
+            .background(Theme.bg)
+            // The dock floats over the transcript, which reads through it.
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                Dock(
+                    sessionId: sessionId, view: view, summary: summary, isDraft: isDraft, composing: $composing,
+                    onAllModels: { allModels = true },
+                    onInfo: { showInfo = true },
+                    onSent: { toBottom += 1 },
+                    onComposerTop: { composerTop = $0 }
+                )
+                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { tail.update(edge: $0) }
+            }
+            // Over the whole chat rather than hung off the dock: outside the
+            // dock's bounds it would not take taps, and inside them it would
+            // resize the dock and so move the transcript.
+            .overlay {
+                GeometryReader { geometry in
+                    if !atBottom, composerTop.isFinite {
+                        Button {
+                            toBottom += 1
+                        } label: {
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(Theme.text)
+                                .frame(width: 36, height: 36)
+                                .glassSurface(cornerRadius: 18, interactive: true)
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Scroll to latest")
+                        .position(
+                            x: geometry.size.width / 2,
+                            y: composerTop - geometry.frame(in: .global).minY - 10 - 18
+                        )
+                        .transition(.opacity.combined(with: .scale(scale: 0.8)))
+                    }
+                }
+                .animation(.easeOut(duration: 0.15), value: atBottom)
+            }
+        }
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar { toolbar(view: view, summary: summary, isDraft: isDraft, title: title, state: state) }
+        // Every pushed screen is declared here, at the stack's root, so no
+        // destination depends on a pushed view staying alive.
+        .navigationDestination(for: ChatRoute.self) { route in
+            switch route {
+            case .git:
+                GitView(git: model.git(sessionId))
+            case let .gitDetail(subject):
+                GitDetailView(git: model.git(sessionId), subject: subject)
+            case let .files(path):
+                FilesView(project: model.project(sessionId), root: cwd ?? "", path: path)
+            case let .file(path):
+                FileEditorView(project: model.project(sessionId), path: path)
+            case .terminal:
+                // One shell per session, shared by every device.
+                TerminalScreen(terminalId: sessionId, cwd: cwd ?? "")
+            }
+        }
+        .task(id: view.running) {
+            // A turn that settled has stopped writing files.
+            if !view.running { await model.git(sessionId).refresh(fresh: false) }
+        }
+        .sheet(item: dialogBinding(view)) { request in
+            DialogSheet(request: request) { answer in
+                model.client.answerDialog(
+                    sessionId, requestId: request.id, value: answer.value, confirmed: answer.confirmed,
+                    cancelled: answer.cancelled
+                )
+            } later: {
+                model.putOff(dialog: request.id)
+            }
+        }
+        .sheet(isPresented: $allModels) {
+            NavigationStack { ModelPicker(sessionId: sessionId) }.presentationDetents([.medium, .large])
+        }
+        .sheet(isPresented: $showInfo) {
+            NavigationStack { SessionInfoView(sessionId: sessionId) }.presentationDetents([.medium, .large])
+        }
+        .alert("Rename session", isPresented: $renaming) {
+            TextField("Name", text: $newName)
+            Button("Rename") {
+                let name = newName.trimmingCharacters(in: .whitespaces)
+                if !name.isEmpty { model.client.setSessionName(sessionId, name) }
+            }
+            Button("Cancel", role: .cancel) {}
+        }
+        .alert("Compact context", isPresented: $compacting) {
+            TextField("Optional instructions", text: $compactNote)
+            Button("Compact") { model.client.compact(sessionId, instructions: compactNote) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Summarises the history for the model. The transcript keeps everything.")
+        }
+        .task(id: isDraft) {
+            // A draft has no session to subscribe to until its first prompt.
+            guard !isDraft else { return }
+            model.client.watch(sessionId)
+            model.client.listCommands(sessionId)
+            // The composer's model menu reads this; a draft asks on demand,
+            // because asking starts its agent.
+            model.client.listModels(sessionId)
+            if showStats { model.client.requestStats(sessionId) }
+        }
+        // Anything laid over the chat takes the keyboard down first. Left up,
+        // SwiftUI restores focus on the way back while the bar is still
+        // animating, and the keyboard lands over the composer instead of
+        // pushing it up.
+        .onChange(of: covered) { _, covered in
+            if covered { dismissKeyboard() }
+        }
+        .onDisappear {
+            dismissKeyboard()
+            // A screen pushed over the chat hides it without leaving the
+            // session; only a new selection ends the subscription.
+            if !isDraft, model.selection != sessionId { model.client.unwatch(sessionId) }
+        }
+        .onChange(of: view.running) { _, running in
+            if !running, showStats, !isDraft { model.client.requestStats(sessionId) }
+        }
+    }
+
+    private let bottomId = "bottom"
+
+    /// Where the laid-out tail starts. It moves on only while the reader is
+    /// at the end, where the bottom anchor holds the screen still: rows that
+    /// move into the history are estimated rather than measured, and with
+    /// the reader below them that estimate threw the screen by thousands of
+    /// points, or to the end.
+    private func tailSplit(_ items: [ViewItem]) -> Int {
+        let natural = tailStart(items.count)
+        guard !atBottom, let tailHead, let held = items.firstIndex(where: { $0.id == tailHead }) else { return natural }
+        return min(held, natural)
+    }
+
+    private var covered: Bool {
+        !model.path.isEmpty || model.drawerOpen || model.showSettings || model.pickerStart != nil
+            || allModels || showInfo || model.viewedImage != nil
+    }
+
+    /// Written only on a change: the sentinel reports every scroll frame,
+    /// and each write would re-render the whole transcript.
+    private func setAtBottom(_ value: Bool) {
+        if atBottom != value { atBottom = value }
+    }
+
+    private func dismissKeyboard() {
+        composing = false
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
+
+    private func isIdleTail(_ item: ViewItem) -> Bool {
+        if case .streaming = item { return false }
+        return true
+    }
+
+    /// The question to open over the chat: the oldest, unless it was put off
+    /// here, when it waits behind a banner and the ones after it wait too.
+    private func dialogBinding(_ view: SessionView) -> Binding<ExtensionUiRequest?> {
+        let first = view.dialogs.first
+        let shown = first.flatMap { model.laterDialogs.contains($0.id) ? nil : $0 }
+        return Binding(
+            get: { shown },
+            // Swiping the sheet down puts the question off rather than
+            // declining it. Read live, not from the snapshot: an answered
+            // question is already closed and needs nothing on the way out.
+            set: { value in
+                if value == nil, let shown,
+                   model.client.sessions.openDialogs(sessionId).contains(where: { $0.id == shown.id }) {
+                    model.putOff(dialog: shown.id)
+                }
+            }
+        )
+    }
+
+    @ToolbarContentBuilder
+    private func toolbar(view: SessionView, summary: SessionSummary?, isDraft: Bool, title: (String, Bool), state: SessionState) -> some ToolbarContent {
+        ToolbarItem(placement: .topBarLeading) {
+            if docked {
+                Button { model.sidebarVisible.toggle() } label: { Image(systemName: "sidebar.left") }
+            } else {
+                // Not a pop: the list slides over the chat, which stays put.
+                Button { model.drawerOpen = true } label: { Image(systemName: "chevron.left") }
+            }
+        }
+        ToolbarItem(placement: .principal) {
+            HStack(spacing: 6) {
+                Text(title.0)
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(1)
+                    // A path is cut at the front: its end tells two apart.
+                    .truncationMode(title.1 ? .head : .tail)
+                StatusMark(state: state).font(.system(size: 13))
+            }
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+            GitChip(git: model.git(sessionId)) { model.path.append(.git) }
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+            Menu {
+                Section {
+                    Button { model.path.append(.files(nil)) } label: { Label("Files", systemImage: "doc") }
+                    if model.cwd(sessionId) != nil {
+                        Button { model.path.append(.terminal) } label: { Label("Terminal", systemImage: "terminal") }
+                    }
+                    Button { model.pickerStart = model.cwd(sessionId) ?? "" } label: {
+                        Label("New session", systemImage: "plus")
+                    }
+                }
+                if !isDraft {
+                    Section {
+                        Button { newName = summary?.name ?? ""; renaming = true } label: { Label("Rename", systemImage: "pencil") }
+                        Button { compactNote = ""; compacting = true } label: {
+                            Label("Compact", systemImage: "rectangle.compress.vertical")
+                        }
+                        Button { model.client.reload(sessionId) } label: {
+                            Label("Reload", systemImage: "arrow.clockwise")
+                        }
+                        .disabled(view.running)
+                        Button { model.client.exportSession(sessionId) } label: {
+                            Label("Export HTML", systemImage: "square.and.arrow.up")
+                        }
+                    }
+                    Section {
+                        if let text = view.lastAssistantText {
+                            Button { UIPasteboard.general.string = text; model.toast = "Copied last reply" } label: {
+                                Label("Copy last reply", systemImage: "doc.on.doc")
+                            }
+                        }
+                        Button { showInfo = true } label: { Label("Session info", systemImage: "info.circle") }
+                        if let summary, !summary.trusted {
+                            Button { model.client.setSessionTrust(sessionId, true) } label: {
+                                Label("Trust this directory", systemImage: "checkmark.shield")
+                            }
+                        }
+                    }
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+            }
+        }
+    }
+}
+
+extension View {
+    /// Scrolls to the content's bottom edge on each new request. iOS 18's
+    /// scroll position does it directly; scrolling to the tail sentinel by
+    /// id can stall in a lazy stack anchored at the bottom.
+    @ViewBuilder
+    func scrollsToBottom(on request: Int, proxy: ScrollViewProxy, id: String, tail: TailProbe) -> some View {
+        if #available(iOS 18.0, *) {
+            modifier(EdgeScroll(request: request, tail: tail, target: id))
+        } else {
+            defaultScrollAnchor(.bottom)
+                .onChange(of: request) { withAnimation { proxy.scrollTo(id, anchor: .bottom) } }
+        }
+    }
+}
+
+/// A row opening or closing at the reader's hand grows or shrinks below its
+/// header, which stays under the finger, rather than pushing the transcript
+/// up from the end.
+enum TranscriptReader {
+    /// The transcript stops holding the end first, and the row changes on
+    /// the next turn of the run loop, once the scroll view anchors at the
+    /// top: changed together, the size change still anchored at the end.
+    @MainActor
+    static func toggle(_ reader: TailProbe?, _ change: @escaping @MainActor () -> Void) {
+        guard let reader else { return change() }
+        reader.rowToggling()
+        DispatchQueue.main.async { change() }
+    }
+}
+
+extension EnvironmentValues {
+    /// Rows tell the transcript they are opening or closing through this.
+    @Entry var transcriptReader: TailProbe?
+}
+
+/// Where the transcript's last line is against the dock's top edge, both
+/// measured on screen.
+///
+/// The scroll view's own content size cannot answer this: a lazy stack
+/// estimates the rows it has not laid out, and with long replies the
+/// estimate is off by thousands of points in either direction. Only a row
+/// that is actually on screen has a real position. Scroll geometry is no
+/// ruler either: whether its container size leaves out the bar and dock
+/// insets changes between iOS releases, and reading it the wrong way put
+/// the tail a dock's height away from where it was.
+///
+/// A plain class, not observed: the sentinel moves on every scroll frame,
+/// and re-rendering the transcript for each one would be the cost of reading
+/// it.
+@MainActor
+final class TailProbe {
+    private var bottom: CGFloat?
+    private var edge: CGFloat?
+    /// The scroll view's top edge on screen.
+    var top: CGFloat = 0
+    var changed: () -> Void = {}
+    /// Whether the anchor is held now; not while the bottom anchor holds
+    /// the end.
+    var holdsAnchor: () -> Bool = { false }
+    /// The scroll view itself: a correction made on it lands in the same
+    /// frame and leaves a fling running, where moving the scroll position
+    /// shows the jump for a frame and stops the fling dead.
+    weak var scrollView: UIScrollView?
+    /// A row is about to open or close at the reader's hand.
+    var rowToggling: () -> Void = {}
+
+    /// Content below the visible area; negative is blank space past the
+    /// end. Nil before both have been laid out.
+    var below: CGFloat? {
+        guard let bottom, let edge else { return nil }
+        return bottom - edge
+    }
+
+    func update(bottom: CGFloat) {
+        guard bottom != self.bottom else { return }
+        self.bottom = bottom
+        changed()
+    }
+
+    private var anchor: (id: String, spot: RowSpot, at: TimeInterval)?
+    /// The scroll's speed at the anchor's last report, in points a second:
+    /// a guess at how far a pass that also changes the content scrolled.
+    private var velocity: CGFloat = 0
+    /// A correction made since the anchor last reported.
+    private var corrected: CGFloat = 0
+
+    /// Holds the row at the top of the screen where it is when the content
+    /// above it changes height. A lazy stack re-estimates the rows it has
+    /// not laid out as it is laid out again, and moves the scroll offset
+    /// with that estimate only some of the time: with the history above a
+    /// laid-out tail, or while a fresh transcript is flung through, the
+    /// reader saw each new estimate as a jump of up to a screen.
+    func report(_ id: String, _ spot: RowSpot) {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard let anchor, anchor.id == id else {
+            if spot.straddles(top), anchor.map({ !$0.spot.straddles(top) }) ?? true { self.anchor = (id, spot, now) }
+            return
+        }
+        self.anchor = spot.straddles(top) ? (id, spot, now) : nil
+        // How far the scroll moved, read off this row alone so that both
+        // values come from the same layout pass.
+        let scrolled = (spot.content - spot.screen) - (anchor.spot.content - anchor.spot.screen) - corrected
+        corrected = 0
+        let shift = spot.content - anchor.spot.content
+        let elapsed = now - anchor.at
+        guard abs(shift) >= 1 else {
+            if abs(scrolled) > 0.01, elapsed > 0 { velocity = scrolled / elapsed }
+            return
+        }
+        // A pass that only lays out moves the offset by exactly the shift
+        // when the scroll view took care of it, and not at all when it did
+        // not. A pass that also scrolls is judged on a guess at the scroll.
+        let tolerance = abs(shift) / 2
+        let guess = abs(scrolled) < 0.01 || abs(scrolled - shift) < 0.01 ? 0 : velocity * elapsed
+        let held = abs(scrolled - guess - shift) < tolerance
+        let missed = abs(scrolled - guess) < tolerance
+        guard missed, !held, holdsAnchor(), let scrollView else { return }
+        corrected = shift
+        scrollView.contentOffset.y += shift
+    }
+
+    func update(edge: CGFloat) {
+        guard edge != self.edge else { return }
+        self.edge = edge
+        changed()
+    }
+}
+
+/// Also holds the tail in place: follows it while the reader is there, and
+/// takes back blank space left past the end when the last row is
+/// re-measured. Never moves a reader who scrolled away.
+@available(iOS 18.0, *)
+private struct EdgeScroll: ViewModifier {
+    let request: Int
+    let tail: TailProbe
+    /// The sentinel. Scrolling to a row places it exactly; scrolling to the
+    /// content's edge lands on the lazy history's estimated height, which
+    /// can be past the real end.
+    let target: String
+    // No initial target, so the bottom default anchor still places the
+    // transcript when it opens.
+    @State private var position = ScrollPosition(idType: String.self)
+    @State private var phase: ScrollPhase = .idle
+    /// Only the user's own scrolling changes this; layout shifts do not.
+    @State private var following = true
+    @State private var pending = false
+    @State private var retrying = false
+    @State private var burst = Burst()
+    @State private var toggledAt = Date.distantPast
+    /// The last scroll offset seen. A plain box: it changes on every frame
+    /// of a scroll, and is only read when the history resizes.
+    @State private var offsetBox = OffsetBox()
+    private var offset: CGFloat {
+        get { offsetBox.value }
+        nonmutating set { offsetBox.value = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .defaultScrollAnchor(.bottom, for: .initialOffset)
+            .defaultScrollAnchor(.bottom, for: .alignment)
+            // Held at the end only while following it: anywhere else, a
+            // row that opens grows down from where it is.
+            .defaultScrollAnchor(following ? .bottom : .top, for: .sizeChanges)
+            .scrollPosition($position)
+            .onScrollPhaseChange { _, new in
+                phase = new
+                schedule()
+            }
+            .onScrollGeometryChange(for: Viewport.self, of: Viewport.init) { _, viewport in
+                // Scrolling to a point counts from the top inset; the
+                // geometry's offset counts from the content's top.
+                offset = viewport.offset + viewport.insetTop
+                schedule()
+            }
+            .onChange(of: request) {
+                following = true
+                burst = Burst()
+                withAnimation { position.scrollTo(id: target, anchor: .bottom) }
+            }
+            .onAppear {
+                tail.changed = { schedule() }
+                // Held at the end, the bottom anchor keeps the rows where
+                // they are.
+                tail.holdsAnchor = { !(following && phase == .idle) }
+                tail.rowToggling = { stayPut() }
+            }
+    }
+
+    /// Settles after layout rather than inside it: a correction made from a
+    /// geometry callback moves the geometry it was called for, and the lazy
+    /// stack re-estimating under it can turn that into a loop that never
+    /// yields the main thread.
+    private func schedule() {
+        guard !pending else { return }
+        pending = true
+        DispatchQueue.main.async {
+            pending = false
+            hold()
+        }
+    }
+
+    private func hold() {
+        let below = tail.below
+        switch phase {
+        case .tracking, .interacting, .decelerating:
+            let near = below.map { $0 <= bottomSlack } ?? false
+            if following != near { following = near }
+            burst = Burst()
+            return
+        case .animating:
+            return
+        default:
+            break
+        }
+        // Back at the end on its own, as when a row the reader opened there
+        // closes again: follow from here. Not while a toggle is still
+        // landing, or it would follow before the row has grown.
+        if !following, let below, abs(below) <= 1, Date().timeIntervalSince(toggledAt) > 0.6 {
+            following = true
+        }
+        let astray: Bool
+        if let below {
+            astray = below < -1 || (following && below > 1)
+        } else {
+            astray = following
+        }
+        guard astray else { return }
+        // Each correction is checked again once it has laid out; one that
+        // never converges stops here instead of spinning.
+        guard burst.allow() else {
+            // Looked at again once the budget is back, or a burst that ran
+            // out on the last change of a turn would leave the tail short.
+            retry()
+            return
+        }
+        position.scrollTo(id: target, anchor: .bottom)
+    }
+
+    /// The reader is reading a row, not the end any more. The position's
+    /// target is dropped too: one left on the tail by a scroll to the end
+    /// keeps the tail where it is through any size change.
+    private func stayPut() {
+        if following { following = false }
+        toggledAt = Date()
+        position.scrollTo(y: offset)
+    }
+
+    private func retry() {
+        guard !retrying else { return }
+        retrying = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + Burst.window) {
+            retrying = false
+            schedule()
+        }
+    }
+}
+
+/// A short budget of corrections, so one that keeps missing gives up for a
+/// moment rather than spinning.
+private struct Burst {
+    static let window: TimeInterval = 0.5
+    var start = Date()
+    var count = 0
+
+    mutating func allow() -> Bool {
+        if Date().timeIntervalSince(start) > Self.window { self = Burst() }
+        count += 1
+        return count <= 12
+    }
+}
+
+/// The transcript's own coordinates, in which a row moves only when the
+/// content above it changes.
+let transcriptSpace = "transcript"
+
+/// A row's top on screen and in the transcript, read in one layout pass.
+struct RowSpot: Equatable {
+    var screen: CGFloat
+    var content: CGFloat
+    var height: CGFloat
+
+    func straddles(_ top: CGFloat) -> Bool { screen <= top + 1 && screen + height > top + 1 }
+}
+
+/// Hands over the UIKit scroll view a SwiftUI one is drawn with.
+private struct ScrollViewFinder: UIViewRepresentable {
+    let found: (UIScrollView) -> Void
+
+    func makeUIView(context: Context) -> Finder {
+        let view = Finder()
+        view.found = found
+        view.isUserInteractionEnabled = false
+        return view
+    }
+
+    func updateUIView(_ view: Finder, context: Context) {
+        view.found = found
+    }
+
+    final class Finder: UIView {
+        var found: (UIScrollView) -> Void = { _ in }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            var view = superview
+            while let current = view, !(current is UIScrollView) { view = current.superview }
+            if let scrollView = view as? UIScrollView { found(scrollView) }
+        }
+    }
+}
+
+/// Tells the transcript where a row is, so the row at the top of the
+/// screen can be held there.
+struct AnchorReport: ViewModifier {
+    let id: String
+    @Environment(\.transcriptReader) private var reader
+
+    func body(content: Content) -> some View {
+        content.onGeometryChange(for: RowSpot.self) { proxy in
+            RowSpot(
+                screen: proxy.frame(in: .global).minY,
+                content: proxy.frame(in: .named(transcriptSpace)).minY,
+                height: proxy.size.height
+            )
+        } action: { reader?.report(id, $0) }
+    }
+}
+
+private final class OffsetBox {
+    var value: CGFloat = 0
+}
+
+/// What the hold is re-checked on: any scroll, resize, or change in content
+/// height.
+@available(iOS 18.0, *)
+private struct Viewport: Equatable {
+    var container: CGSize
+    var insetTop: CGFloat
+    var offset: CGFloat
+    var height: CGFloat
+
+    init(_ geometry: ScrollGeometry) {
+        container = geometry.containerSize
+        insetTop = geometry.contentInsets.top
+        offset = geometry.contentOffset.y
+        height = geometry.contentSize.height.rounded()
+    }
+}
+
+/// The history above the tail, laid out only as it scrolls into view.
+///
+/// Equal while its rows are, so events at the tail do not rebuild it: each
+/// rebuild has the lazy stack re-estimate the rows it has not laid out, and
+/// re-render every row it holds.
+private struct HistoryStack: View, Equatable {
+    let rows: [TranscriptItem]
+    let hasOlder: Bool
+    let loadOlder: () -> Void
+
+    nonisolated static func == (a: Self, b: Self) -> Bool {
+        a.hasOlder == b.hasOlder && a.rows == b.rows
+    }
+
+    var body: some View {
+        LazyVStack(alignment: .leading, spacing: Theme.turnGap) {
+            if hasOlder {
+                Button("Load earlier messages", action: loadOlder)
+                    .buttonStyle(GhostButtonStyle())
+                    .frame(maxWidth: .infinity)
+            }
+            ForEach(rows, id: \.item.id) { $0.modifier(AnchorReport(id: $0.item.id)) }
+        }
+    }
+}
+
+/// Where the always-measured tail starts: the last 40 to 59 rows. It moves
+/// in steps of 20 so that rows rarely change stack, which rebuilds them.
+private func tailStart(_ count: Int) -> Int {
+    max(0, (count - 40) / 20 * 20)
+}
+
+/// Within this much of the tail still counts as reading it.
+private let bottomSlack: CGFloat = 48
+
+/// A screen over the chat. `files(nil)` is the project root.
+enum ChatRoute: Hashable {
+    case git
+    case gitDetail(GitDetailView.Subject)
+    case files(String?)
+    case file(String)
+    case terminal
+}
+
+extension AppModel {
+    func statsFor(_ sessionId: String) -> SessionStats? {
+        _ = metadataRevision
+        return client.stats(sessionId)
+    }
+
+    func modelsFor(_ sessionId: String) -> ModelListing {
+        _ = metadataRevision
+        return client.models(sessionId)
+    }
+
+    func commandsFor(_ sessionId: String) -> [CommandOption] {
+        _ = metadataRevision
+        return client.commands(sessionId)
+    }
+}
+
+/// Everything that floats over the bottom of the transcript: status lines,
+/// extension chips and widgets, and the composer. Ambient parts fold away
+/// while typing, as in the PWA.
+struct Dock: View {
+    let sessionId: String
+    let view: SessionView
+    let summary: SessionSummary?
+    let isDraft: Bool
+    var composing: FocusState<Bool>.Binding
+    var onAllModels: () -> Void
+    var onInfo: () -> Void
+    var onSent: () -> Void
+    var onComposerTop: (CGFloat) -> Void = { _ in }
+
+    var body: some View {
+        VStack(spacing: 8) {
+            SessionBanners(sessionId: sessionId, view: view, summary: summary)
+            if !composing.wrappedValue {
+                ExtensionStatus(presentation: view.presentation, placement: "aboveEditor")
+            }
+            ComposerView(
+                sessionId: sessionId, view: view, summary: summary, isDraft: isDraft, focused: composing,
+                onAllModels: onAllModels, onInfo: onInfo, onSent: onSent
+            )
+            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { onComposerTop($0) }
+            if !composing.wrappedValue {
+                ExtensionStatus(presentation: view.presentation, placement: "belowEditor", chips: false)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.bottom, 4)
+        .frame(maxWidth: 760)
+        .frame(maxWidth: .infinity)
+        .animation(.snappy(duration: 0.18), value: composing.wrappedValue)
+    }
+}
+
+/// Extension status chips and widgets for one slot. pi defaults an unplaced
+/// widget above the editor.
+struct ExtensionStatus: View {
+    let presentation: SessionPresentation
+    let placement: String
+    var chips = true
+
+    var body: some View {
+        let widgets = presentation.widgets.filter { ($0.placement ?? "aboveEditor") == placement }
+        if chips, !presentation.status.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(presentation.status, id: \.key) { item in
+                        Text(item.text)
+                            .font(.system(size: 12))
+                            .foregroundStyle(Theme.muted)
+                            .lineLimit(1)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .glassSurface(cornerRadius: 999)
+                    }
+                }
+                .padding(.horizontal, 4)
+            }
+        }
+        ForEach(widgets, id: \.key) { widget in
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(widget.lines.enumerated()), id: \.offset) { _, line in
+                    Text(line).lineLimit(1)
+                }
+            }
+            .font(.system(size: 12))
+            .foregroundStyle(Theme.muted)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .glassSurface(cornerRadius: Theme.radius)
+        }
+    }
+}
+
+struct WorkingIndicator: View {
+    let interrupting: Bool
+    let blocked: Bool
+
+    var body: some View {
+        HStack(spacing: 8) {
+            ProgressView().controlSize(.mini).tint(Theme.muted)
+            Text(blocked ? "Waiting for your answer" : interrupting ? "Stopping..." : "Working...")
+                .font(.system(size: 13))
+                .foregroundStyle(Theme.muted)
+        }
+    }
+}
+
+/// Accounting, not conversation: it sits under the last turn and stays quiet.
+struct StatsFooter: View {
+    let stats: SessionStats
+
+    var body: some View {
+        HStack(spacing: 12) {
+            if let percent = stats.contextPercent { Text("\(Int(percent.rounded()))% context") }
+            if let total = stats.tokensTotal { Text("\(compactNumber(total)) tokens") }
+            if let cost = stats.cost, cost > 0 { Text(String(format: "$%.2f", cost)) }
+        }
+        .font(.system(size: 12))
+        .foregroundStyle(Theme.muted)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 4)
+    }
+}

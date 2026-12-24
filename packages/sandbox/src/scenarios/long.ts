@@ -70,7 +70,8 @@ function screenshot(id: string, path: string, seed: number): EntrySeed[] {
 }
 
 export default scenario("long", {
-  description: "A long history with heavy tool images, for load, scroll and render cost.",
+  description:
+    "A long history with heavy tool images, one paged several times over, and a short one, for load, scroll and render cost.",
   active: "sbx-long",
   sessions: [
     {
@@ -81,6 +82,24 @@ export default scenario("long", {
         think("Check the file first, then change it.", "Reading."),
         ...tool(`t${i}`, "bash", { command: `cat src/file${i}.ts` }, `line a\nline b\nline c`),
         ...(i % 3 === 0 ? screenshot(`s${i}`, `/tmp/shot${i}.png`, i + 1) : []),
+        say(ANSWER),
+      ]).flat(),
+    },
+    {
+      // Short enough that every row is laid out, to tell the lazy
+      // history's part in a scroll bug from the rest.
+      id: "sbx-short",
+      name: "short",
+      entries: [user("Start"), say(ANSWER)],
+    },
+    {
+      // Several entry pages deep, so loading older entries has to keep the
+      // reader's place.
+      id: "sbx-paged",
+      name: "paged",
+      entries: Array.from({ length: 150 }, (_, i) => [
+        user(`Turn ${i + 1}: next`),
+        ...tool(`p${i}`, "bash", { command: `cat src/part${i}.ts` }, `line a\nline b`),
         say(ANSWER),
       ]).flat(),
     },

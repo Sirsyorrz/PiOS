@@ -1,7 +1,8 @@
 import type { ImageContent, ModelOption, StreamingBehavior } from "@pios/protocol";
 import type { SessionCreate } from "@pios/client-core";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useClient } from "../client-provider.tsx";
+import { COMPOSER_TEXT_PREFIX } from "../drafts.ts";
 import { uploadFile, useFileAccess } from "../files.ts";
 import { isolate, messageOf } from "../format.ts";
 import { useSettings } from "../settings.ts";
@@ -13,8 +14,6 @@ import { nativeCommandFor, openSelect, type NativeCommand } from "./native-comma
 import { ModelDialog } from "./model-dialog.tsx";
 import { ModelPicker } from "./model-picker.tsx";
 import { ThinkingPicker } from "./thinking-picker.tsx";
-
-const DRAFT_PREFIX = "pios.draft.";
 
 /** A non-image file, copied into the project as soon as it is picked. */
 interface FileAttachment {
@@ -82,6 +81,9 @@ export function Composer({
   const access = useFileAccess();
   const [active, setActive] = useState(0);
   const field = useRef<HTMLTextAreaElement>(null);
+  const [focused, setFocused] = useState(false);
+  // Length at which the text wrapped beside the send button.
+  const [wrapAt, setWrapAt] = useState<number | null>(null);
   const thinkingSelect = useRef<HTMLSelectElement>(null);
   const [modelDialog, setModelDialog] = useState(false);
   // Tracked separately from the text: the same text has a different `@` token
@@ -127,17 +129,21 @@ export function Composer({
 
   // One line until there is more to show: a tall empty box eats transcript on
   // a phone. The height has to be reset before it is read, or it only grows.
-  function resize() {
+  // Remeasured on every layout change too, since the width changes with it.
+  // The full width layout holds until the text is shorter than when it first
+  // wrapped: measured there, the same text fits on one line, and the two
+  // layouts would flip on every key.
+  useLayoutEffect(() => {
     const box = field.current;
     if (!box) return;
     box.style.height = "auto";
+    const wraps = box.scrollHeight > box.clientHeight + 1;
     box.style.height = `${box.scrollHeight}px`;
-  }
-
-  useEffect(resize, [text]);
+    setWrapAt((at) => (at !== null && text.length >= at ? at : wraps ? text.length : null));
+  }, [text, wrapAt, focused]);
 
   useEffect(() => {
-    setText(browserStorage.get(DRAFT_PREFIX + sessionId) ?? "");
+    setText(browserStorage.get(COMPOSER_TEXT_PREFIX + sessionId) ?? "");
     setImages([]);
     setFiles([]);
   }, [sessionId]);
@@ -147,14 +153,14 @@ export function Composer({
   useEffect(() => {
     if (editorText === undefined) return;
     setText(editorText);
-    browserStorage.set(DRAFT_PREFIX + sessionId, editorText);
+    browserStorage.set(COMPOSER_TEXT_PREFIX + sessionId, editorText);
   }, [editorText, editorTextKey, sessionId]);
 
   function edit(value: string, caret?: number) {
     setText(value);
     setActive(0);
     setMention(caret === undefined ? null : mentionAt(value, caret));
-    const key = DRAFT_PREFIX + sessionId;
+    const key = COMPOSER_TEXT_PREFIX + sessionId;
     if (value) browserStorage.set(key, value);
     else browserStorage.remove(key);
   }
@@ -238,7 +244,7 @@ export function Composer({
   }
 
   return (
-    <div className="composer">
+    <div className={`composer${wrapAt !== null ? " wrapped" : ""}`}>
       {modelDialog ? (
         <ModelDialog
           sessionId={sessionId}
@@ -292,8 +298,14 @@ export function Composer({
         // The caret can move without the text changing, which opens or closes
         // the picker just as much as typing does.
         onSelect={(e) => setMention(mentionAt(text, e.currentTarget.selectionStart ?? 0))}
-        onFocus={() => onComposingChange?.(true)}
-        onBlur={() => onComposingChange?.(false)}
+        onFocus={() => {
+          setFocused(true);
+          onComposingChange?.(true);
+        }}
+        onBlur={() => {
+          setFocused(false);
+          onComposingChange?.(false);
+        }}
         // A screenshot is the fastest way to show the agent something, and on
         // a phone the clipboard is often the only path to one.
         onPaste={(e) => {

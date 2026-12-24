@@ -42,12 +42,22 @@ const Envelope = <T extends z.ZodRawShape>(shape: T) => ClientBase.extend(shape)
  * draft holds a client-generated id and whichever frame first needs an agent
  * carries this to create it under that exact id.
  */
+/**
+ * What a session starts with, fixed for its life. `full` is pi as the user
+ * set it up plus pios's agent tools; `plain` leaves those tools out; `bare`
+ * is the model alone: no extensions, context files, skills or tools.
+ */
+export const SessionModeSchema = z.enum(["full", "plain", "bare"]);
+export type SessionMode = z.infer<typeof SessionModeSchema>;
+
 const SessionCreateSchema = z.object({
   cwd: z.string(),
   name: z.string().optional(),
   /** Explicit: pi's headless trust default is not something to inherit. */
   trustProject: z.boolean().default(false),
   model: z.string().optional(),
+  /** Absent from an older client, which means `full`. */
+  mode: SessionModeSchema.optional(),
 });
 
 /** Client-chosen, so a reconnecting device can find its shell again. */
@@ -244,12 +254,13 @@ export const ClientFrameSchema = z.discriminatedUnion("type", [
     cwd: z.string(),
     cols: TerminalCellsSchema,
     rows: TerminalCellsSchema,
-    /** Where the client's copy of the output ends. Absent replays everything. */
-    since: TerminalCursorSchema.optional(),
     /**
-     * Replaces an exited shell with a fresh one. Never implied: a reconnect
-     * that silently restarted a finished shell would lose its exit status.
+     * Where the client's copy of the output ends. Absent replays everything.
+     * An exited shell is only re-attached for a cursor into it, so a
+     * reconnect still learns how it ended; a fresh open starts a new shell.
      */
+    since: TerminalCursorSchema.optional(),
+    /** Replaces an exited shell even for a cursor into it. */
     restart: z.boolean().default(false),
   }),
   /** Keystrokes and pastes. Not acked: a reply per key doubles the traffic. */
@@ -541,6 +552,21 @@ export const ServerFrameSchema = z.discriminatedUnion("type", [
     offset: z.number(),
     data: z.string(),
   }),
+  /**
+   * Every shell still running, sent after `welcome` and again whenever one
+   * starts or ends, so a shell left behind is visible without opening it.
+   */
+  ServerEnvelope({
+    type: z.literal("terminals"),
+    terminals: z.array(
+      z.object({
+        terminalId: z.string(),
+        cwd: z.string(),
+        /** Daemon epoch ms. */
+        startedAt: z.number(),
+      }),
+    ),
+  }),
   /** The shell is gone. Sent once live, and again on every later attach. */
   ServerEnvelope({
     type: z.literal("terminal_exit"),
@@ -569,6 +595,7 @@ export const ServerFrameSchema = z.discriminatedUnion("type", [
   }),
 ]);
 export type ServerFrame = z.infer<typeof ServerFrameSchema>;
+export type LiveTerminal = Extract<ServerFrame, { type: "terminals" }>["terminals"][number];
 
 export function isWireVersionMismatch(raw: unknown): boolean {
   return (

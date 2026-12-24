@@ -9,7 +9,7 @@ export function isolate(text: string): string {
   return `\u2066${text}\u2069`;
 }
 
-/** The directory name alone; callers show the full path elsewhere. */
+/** The last segment of a path; callers show the full path elsewhere. */
 export function basename(path: string): string {
   return path.split("/").filter(Boolean).at(-1) ?? path;
 }
@@ -60,16 +60,22 @@ export function messageOf(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
 }
 
+const BYTE_UNITS = ["B", "KB", "MB", "GB"];
+/** From here a value would print as "1024", which reads better as the next unit. */
+const UNIT_ROLLOVER = 1023.5;
+/** Below this one decimal still fits; from it, "10.0" would be noise. */
+const ONE_DECIMAL_BELOW = 9.95;
+
+/** 1536 as `1.5 KB`: one decimal while it still says something. */
 export function byteSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  const units = ["KB", "MB", "GB"];
-  let value = bytes / 1024;
+  let value = bytes;
   let unit = 0;
-  while (value >= 1024 && unit < units.length - 1) {
+  while (value >= UNIT_ROLLOVER && unit < BYTE_UNITS.length - 1) {
     value /= 1024;
     unit += 1;
   }
-  return `${value.toFixed(value < 10 ? 1 : 0)} ${units[unit]}`;
+  const digits = unit > 0 && value < ONE_DECIMAL_BELOW ? 1 : 0;
+  return `${value.toFixed(digits)} ${BYTE_UNITS[unit]}`;
 }
 
 /** 1234 as `1.2k`: token counts are read at a glance, not to the unit. */

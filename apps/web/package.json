@@ -8,7 +8,7 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "tsc -p tsconfig.json --noEmit"
+    "test": "tsc -p tsconfig.json --noEmit && tsc -p test/tsconfig.json --noEmit && node --test --test-force-exit 'test/*.test.ts'"
   },
   "dependencies": {
     "@codemirror/commands": "^6.11.0",

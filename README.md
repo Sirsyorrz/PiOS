@@ -17,7 +17,8 @@ catches up when it comes back.
 </p>
 
 > **Status:** early. Built for Linux hosts and an iPhone; expect rough edges.
-> A native app is not built yet.
+> A native SwiftUI app lives in [apps/ios](apps/ios/README.md), and a desktop
+> app in [apps/desktop](apps/desktop/README.md), on the same daemon.
 
 ## Features
 
@@ -30,6 +31,14 @@ catches up when it comes back.
 - **Composer:** slash commands (`/model`, `/thinking`, `/compact`, `/name`,
   `/export`, `/reload`, ...), `@path` file mentions with fuzzy search, and
   images from the camera, the photo library or the clipboard.
+- **Questions:** sessions started from the app can call `ask_user`, which
+  stops and asks you with a choice, which always takes an answer of your
+  own too, or a text box. A session waiting on you
+  moves to a Needs you group at the top of the list, and the push says the
+  question. Later (or a swipe down on iOS) puts a question off: the agent
+  keeps waiting, and a banner in the chat brings it back. Untick Agent tools when starting a session to leave it out.
+- **Bare sessions:** just the model, with no AGENTS.md, extensions, skills
+  or tools, for a quick question. Chosen on the new session screen.
 - **Extension UI:** pi extension dialogs (`select`, `confirm`, `input`,
   `editor`) show up as native sheets.
 - **Git:** changes, staging, commit and amend, history, branches, stashes,
@@ -110,6 +119,8 @@ repositories. See [packages/sandbox/README.md](packages/sandbox/README.md).
 | Path | What |
 |---|---|
 | `apps/web` | The PWA (React) |
+| `apps/ios` | Native SwiftUI app and `PiOSCore`, a Swift port of `client-core` |
+| `apps/desktop` | Electron window on the daemon's own web app, with native notifications |
 | `packages/server` | `pios-server`: daemon, HTTP/WS routes, auth, git, files, push |
 | `packages/pi-host` | Runs and supervises pi sessions over RPC |
 | `packages/protocol` | Wire types and JSONL framing shared by every part |

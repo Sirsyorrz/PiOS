@@ -3,6 +3,14 @@
  * what the server writes.
  */
 
+/**
+ * Size of a file served from `/file`, in bytes.
+ *
+ * `content-length` describes one hop, and the relay re-frames the body, so it
+ * does not reach a phone on the relay; this does.
+ */
+export const FILE_SIZE_HEADER = "x-file-size";
+
 export interface GitFile {
   path: string;
   /** Porcelain v2 staged-side code, "." when unchanged. */

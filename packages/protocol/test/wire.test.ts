@@ -242,3 +242,33 @@ test("a terminal open defaults to attaching, and sizes are bounded", () => {
   });
   assert.equal(output.type === "terminal_output" && output.data, "\u001b[32mok\u2028\r\n");
 });
+
+test("the live shell list carries where each one runs", () => {
+  const frame = ServerFrameSchema.parse({
+    v: WIRE_VERSION,
+    type: "terminals",
+    terminals: [{ terminalId: "s1", cwd: "/w", startedAt: 1700000000000 }],
+  });
+  assert.deepEqual(frame.type === "terminals" && frame.terminals.map((t) => t.terminalId), ["s1"]);
+});
+
+test("a new session's mode rides on its first prompt, and only the known ones", () => {
+  const prompt = (mode?: string) =>
+    ClientFrameSchema.safeParse({
+      v: WIRE_VERSION,
+      type: "prompt",
+      commandId: "c1",
+      sessionId: "s1",
+      messageId: "m1",
+      text: "hi",
+      create: { cwd: "/tmp/x", trustProject: false, ...(mode ? { mode } : {}) },
+    });
+  const bare = prompt("bare");
+  assert.ok(bare.success);
+  assert.equal(bare.success && bare.data.type === "prompt" && bare.data.create?.mode, "bare");
+  // An older client sends none, which the daemon reads as full.
+  const older = prompt();
+  assert.ok(older.success);
+  assert.equal(older.success && older.data.type === "prompt" && older.data.create?.mode, undefined);
+  assert.equal(prompt("turbo").success, false);
+});

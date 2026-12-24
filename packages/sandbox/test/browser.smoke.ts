@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import type { ChildProcess } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Browser } from "../src/browser.ts";
 import { startSandbox, type Sandbox } from "../src/sandbox.ts";
@@ -54,6 +54,32 @@ describe("the web app against the sandbox", () => {
 
   const shows = (text: string) => async () => (await browser.text(".chat")).includes(text);
 
+  const tree = () => browser.text(".file-list");
+  const sheet = () => browser.text(".save-file");
+  const saveButton = ".save-file button.primary";
+
+  async function openFiles(): Promise<void> {
+    assert.ok(await browser.tap('button[aria-label="session menu"]'));
+    assert.ok(await browser.tap(".menu-popover .list-row"));
+    await until(async () => (await tree()).includes("README.md"), "the file tree");
+  }
+
+  async function leaveFiles(): Promise<void> {
+    assert.ok(await browser.tap('.file-view button[aria-label="back to chat"]'));
+    await browser.waitFor(".chat");
+  }
+
+  /** The bytes Chrome saved under `name`, once it has finished writing them. */
+  async function downloaded(name: string): Promise<string> {
+    const path = join(browser.downloadDir, name);
+    await until(async () => existsSync(path), `${name} to be downloaded`);
+    return readFileSync(path, "utf8");
+  }
+
+  function projectFile(name: string): string {
+    return join(sandbox.sessions.find((s) => s.id === "sbx-files")!.cwd, name);
+  }
+
   it("sends a prompt and shows the answer", async () => {
     await send("hello from the smoke test");
     await until(shows("echo: hello from the smoke test"), "the echo");
@@ -73,8 +99,6 @@ describe("the web app against the sandbox", () => {
     assert.ok(picked, `no ${selector}`);
   }
 
-  const cwd = () => sandbox.server.registry.get("sbx-files")!.info.cwd;
-
   it("attaches a file to a prompt as a path in the project", async () => {
     await pick('.composer .attach input', "brief.txt", "from the phone");
     await until(
@@ -84,22 +108,19 @@ describe("the web app against the sandbox", () => {
     );
     await send("read this");
     await until(shows(".pios-uploads/brief.txt"), "the path in the prompt");
-    assert.equal(readFileSync(join(cwd(), ".pios-uploads", "brief.txt"), "utf8"), "from the phone");
+    assert.equal(readFileSync(projectFile(".pios-uploads/brief.txt"), "utf8"), "from the phone");
   });
 
   it("uploads into the folder the file tree is showing", async () => {
-    assert.ok(await browser.tap('button[aria-label="session menu"]'));
-    assert.ok(await browser.tap(".menu-popover .list-row"));
-    await until(async () => (await browser.text(".file-list")).includes("README.md"), "the tree");
+    await openFiles();
     await pick('.file-view .attach input', "README.md", "uploaded");
     await until(
       async () => (await browser.text(".file-list")).includes("README (2).md"),
       "the renamed upload to be listed",
     );
-    assert.equal(readFileSync(join(cwd(), "README (2).md"), "utf8"), "uploaded");
-    assert.notEqual(readFileSync(join(cwd(), "README.md"), "utf8"), "uploaded");
-    assert.ok(await browser.tap('.file-view button[aria-label="back to chat"]'));
-    await browser.waitFor(".chat");
+    assert.equal(readFileSync(projectFile("README (2).md"), "utf8"), "uploaded");
+    assert.notEqual(readFileSync(projectFile("README.md"), "utf8"), "uploaded");
+    await leaveFiles();
   });
 
   it("names the session with /name", async () => {
@@ -156,20 +177,103 @@ describe("the web app against the sandbox", () => {
     await browser.waitFor(".chat");
   });
 
-  it("hides dotfiles in the file tree when asked to", async () => {
-    const tree = () => browser.text(".file-list");
-    assert.ok(await browser.tap('button[aria-label="session menu"]'));
-    assert.ok(await browser.tap(".menu-popover .list-row"));
-    await until(async () => (await tree()).includes(".git"), "the tree to list .git");
+  it("marks a running shell in the list and leaves the screen when it ends", async () => {
+    const marked = () => browser.eval<boolean>(`document.querySelector(".sessions .shell-mark") !== null`);
+    const openTerminal = async () => {
+      assert.ok(await browser.tap('button[aria-label="session menu"]'));
+      await until(() => browser.tapText("Terminal"), "the terminal entry");
+      await browser.waitFor(".terminal-view");
+    };
 
-    assert.ok(await browser.tap('.file-view .check input'));
-    await until(async () => !(await tree()).includes(".git"), ".git to be hidden");
+    await openTerminal();
+    await until(marked, "the shell mark");
+    // As if typed: the shell ending on its own is what is under test.
+    await until(async () => Boolean(sandbox.server.terminals.get("sbx-files")), "the shell");
+    sandbox.server.terminals.get("sbx-files")!.write("exit\n");
+    await browser.waitFor(".chat");
+    await until(async () => !(await marked()), "the mark to clear");
+
+    await openTerminal();
+    assert.ok(await browser.tap('.terminal-view button[aria-label="close the shell"]'));
+    assert.ok(await browser.tapText("Close shell"));
+    await browser.waitFor(".chat");
+    await until(async () => !(await marked()), "the mark to clear after a close");
+  });
+
+  it("hides dotfiles in the file tree when asked to", async () => {
+    await openFiles();
+    await until(async () => (await tree()).includes(".github"), "the tree to list .github");
+
+    assert.ok(await browser.tap(".file-view .check input"));
+    await until(async () => !(await tree()).includes(".git"), ".git and .github to be hidden");
     assert.ok((await tree()).includes("README.md"), "other entries stay");
 
-    assert.ok(await browser.tap('.file-view .check input'));
-    await until(async () => (await tree()).includes(".git"), ".git to come back");
-    assert.ok(await browser.tap('.file-view button[aria-label="back to chat"]'));
-    await browser.waitFor(".chat");
+    assert.ok(await browser.tap(".file-view .check input"));
+    await until(async () => (await tree()).includes(".github"), ".github to come back");
+    await leaveFiles();
+  });
+
+  it("hides files inside dot-directories from search too", async () => {
+    await openFiles();
+    assert.ok(await browser.type(".file-view .search input", "ci.yml"));
+    await until(async () => (await tree()).includes(".github/workflows/ci.yml"), "the match");
+
+    assert.ok(await browser.tap(".file-view .check input"));
+    await until(async () => !(await tree()).includes("ci.yml"), "the match to be hidden");
+
+    assert.ok(await browser.tap(".file-view .check input"));
+    await until(async () => (await tree()).includes("ci.yml"), "the match to come back");
+    assert.ok(await browser.type(".file-view .search input", ""));
+    await leaveFiles();
+  });
+
+  it("saves a file from the tree on a long press, without opening it", async () => {
+    const readme = readFileSync(projectFile("README.md"), "utf8");
+    await openFiles();
+
+    assert.ok(await browser.longPressText("README.md"));
+    await until(async () => (await sheet()).includes(`${Buffer.byteLength(readme)} B`), "its size");
+    assert.ok(await browser.eval<boolean>(`!!document.querySelector(".file-list")`), "still the tree");
+
+    assert.ok(await browser.tap(saveButton));
+    assert.equal(await downloaded("README.md"), readme);
+    await browser.waitGone(".save-file");
+    await leaveFiles();
+  });
+
+  it("saves the open file from the editor header", async () => {
+    await openFiles();
+    await until(() => browser.tapText("config.yaml"), "the file to open");
+    await browser.waitFor(".cm-editor");
+
+    assert.ok(await browser.tap('.file-view button[aria-label="save to device"]'));
+    await until(() => browser.eval<boolean>(`!document.querySelector(${JSON.stringify(saveButton)})?.disabled`), "the bytes");
+    assert.ok(await browser.tap(saveButton));
+    assert.equal(await downloaded("config.yaml"), readFileSync(projectFile("config.yaml"), "utf8"));
+    // Back to the tree first: Files reopens on whatever was open last.
+    assert.ok(await browser.tap(".file-view .file-title"));
+    await until(async () => (await tree()).includes("README.md"), "the tree");
+    await leaveFiles();
+  });
+
+  it("asks before fetching a large file", async () => {
+    const large = projectFile("large.bin");
+    writeFileSync(large, Buffer.alloc(30 * 1024 * 1024));
+    try {
+      await openFiles();
+      assert.ok(await browser.longPressText("large.bin"));
+      await until(async () => (await sheet()).includes("30 MB, fetched only when you ask"), "the question");
+      assert.equal(await browser.text(saveButton), "Fetch");
+
+      assert.ok(await browser.tap(saveButton));
+      await until(async () => (await browser.text(saveButton)) === "Save", "the fetch");
+      await until(() => browser.eval<boolean>(`!document.querySelector(${JSON.stringify(saveButton)}).disabled`), "the bytes");
+      assert.ok(await browser.tapText("Cancel"));
+      await browser.waitGone(".save-file");
+      await leaveFiles();
+    } finally {
+      rmSync(large);
+    }
   });
 
   it("keeps an open editor through a streaming turn", async () => {

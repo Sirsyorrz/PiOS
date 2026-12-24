@@ -4,6 +4,7 @@ import type {
   SessionSummary,
   StreamingBehavior,
 } from "@pios/protocol";
+import { stripAnsi } from "@pios/protocol";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useClient, useSessionView } from "../client-provider.tsx";
 import { useEdgeSwipe } from "../edge-swipe.ts";
@@ -16,6 +17,7 @@ import { Banners } from "./banners.tsx";
 import { Composer } from "./composer.tsx";
 import type { NativeCommand } from "./native-commands.ts";
 import { sessionState } from "../session-status.ts";
+import { splitDialogs, useLaterDialogs } from "../later-dialogs.ts";
 import { DialogSheet, type DialogAnswer } from "./dialog-sheet.tsx";
 import { Divider, Menu, type MenuItem } from "./ui.tsx";
 import { GitChip, GitView } from "./git-view.tsx";
@@ -114,7 +116,7 @@ export function ChatView({
   const settings = useSettings();
   const pane = useRef<HTMLElement>(null);
   const dock = useRef<HTMLDivElement>(null);
-  const transcript = useStickToBottom(view);
+  const transcript = useStickToBottom(view, sessionId);
   // Stable, so a finished bubble is not redrawn for a closure it already had.
   const rewind = useCallback(
     (entryId: string) => client.rewind(sessionId, entryId),
@@ -134,6 +136,7 @@ export function ChatView({
         ? {
             cwd: draft.cwd,
             trustProject: draft.trustProject,
+            mode: draft.mode,
           }
         : undefined,
     [draft],
@@ -173,8 +176,11 @@ export function ChatView({
   }, [client, sessionId]);
 
   // One at a time, oldest first: an extension chains its questions, and a
-  // stack of sheets makes it unclear which one is being answered.
-  const dialog = view?.dialogs[0];
+  // stack of sheets makes it unclear which one is being answered. A question
+  // put off on this device waits behind a banner instead, with the composer
+  // and the whole transcript back in view.
+  const later = useLaterDialogs();
+  const { open: dialog, waiting } = splitDialogs(view?.dialogs ?? [], later);
   // A question one of this client's own commands asks, in the same sheet an
   // extension's question uses. The agent is not waiting on it.
   const [question, setQuestion] = useState<LocalQuestion | null>(null);
@@ -302,7 +308,7 @@ export function ChatView({
     interrupting: view?.interrupting,
     // The local dialog leads the summary that announces it, and this client is
     // the one being asked.
-    blocked: Boolean(dialog),
+    blocked: Boolean(dialog ?? waiting),
   });
 
   // Re-read when a turn settles, because that is when the agent has stopped
@@ -400,13 +406,21 @@ export function ChatView({
         <Menu label="session menu" items={menuItems} disabled={composing} />
       </header>
 
-      <div className="transcript scroll-y" ref={transcript.ref} onScroll={transcript.onScroll}>
+      <div
+        className="transcript scroll-y"
+        ref={transcript.ref}
+        onScroll={transcript.onScroll}
+        onMouseDown={composing ? keepComposerFocus : undefined}
+      >
         {/* The tail is loaded first, because a chat is read from the bottom;
             the rest is fetched only if someone goes looking for it. */}
         {view?.hasOlder ? (
           <button
             type="button"
             className="ghost older"
+            // Stays on top while entries arrive under it, so it is the one
+            // line that cannot hold the reader's place.
+            data-no-anchor
             onClick={() => client.loadOlderEntries(sessionId)}
           >
             Load earlier messages
@@ -499,6 +513,7 @@ export function ChatView({
         <button
           type="button"
           className="scroll-bottom icon"
+          onMouseDown={(event) => event.preventDefault()}
           onClick={transcript.scrollToBottom}
           aria-label="scroll to latest"
         >
@@ -539,6 +554,10 @@ export function ChatView({
         state={state}
         view={view}
         session={session}
+        waiting={waiting ? {
+          title: stripAnsi(waiting.title ?? "The agent is asking"),
+          onAnswer: () => later.bringBack(waiting.id),
+        } : undefined}
         onTrust={onTrust}
         onStop={() => client.interrupt(sessionId)}
         onDismissNotice={(id) => client.sessions.dismissNotice(sessionId, id)}
@@ -552,6 +571,7 @@ export function ChatView({
           key={dialog.id}
           request={dialog}
           onAnswer={(answer) => client.answerDialog(sessionId, dialog.id, answer)}
+          onLater={() => later.putOff(dialog.id)}
         />
       ) : question ? (
         <DialogSheet
@@ -589,6 +609,18 @@ export function ChatView({
     </section>
     </FileAccessContext.Provider>
   );
+}
+
+/**
+ * Keeps the keyboard up when a control in the transcript is pressed. On iOS the
+ * blur re-lays out the page between the press and the click, and WebKit then
+ * delivers the click to the transcript instead: the first tap would only
+ * dismiss the keyboard. A press on plain text still dismisses it.
+ */
+function keepComposerFocus(event: React.MouseEvent) {
+  if (event.target instanceof Element && event.target.closest("button, a, summary, [role=button]")) {
+    event.preventDefault();
+  }
 }
 
 interface LocalQuestion {

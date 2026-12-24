@@ -1,4 +1,4 @@
-import { isDialogRequest, stripAnsi, type ExtensionUiRequest } from "@pios/protocol";
+import { dialogChoices, isDialogRequest, stripAnsi, type ExtensionUiRequest } from "@pios/protocol";
 import { useState, type FormEvent } from "react";
 import { ListRowButton, PickerHeader } from "./ui.tsx";
 
@@ -17,9 +17,14 @@ export interface DialogAnswer {
  * the answer verbatim. It decides nothing and remembers nothing, so this is a
  * transport surface, not a permission policy.
  */
-export function DialogSheet({ request, onAnswer }: {
+export function DialogSheet({ request, onAnswer, onLater }: {
   request: ExtensionUiRequest;
   onAnswer: (answer: DialogAnswer) => void;
+  /**
+   * Closes the question without answering it, so the transcript and the
+   * composer come back. Without it, closing declines the question.
+   */
+  onLater?: () => void;
 }) {
   const [text, setText] = useState(request.prefill ?? "");
   const cancel = () => onAnswer({ cancelled: true });
@@ -32,11 +37,18 @@ export function DialogSheet({ request, onAnswer }: {
     event.preventDefault();
     onAnswer({ value: text });
   };
-  const typed = request.method === "input" || request.method === "editor";
+  const choices = dialogChoices(request);
+  const other = request.method === "select" && choices.other;
+  const typed = other || request.method === "input" || request.method === "editor";
 
   const body = (
     <>
-      <PickerHeader title={title} onCancel={cancel} />
+      <PickerHeader
+        title={title}
+        onCancel={onLater ?? cancel}
+        cancelLabel={onLater ? "answer later" : "cancel"}
+        wrap
+      />
 
       {answerable ? null : (
         <>
@@ -65,7 +77,7 @@ export function DialogSheet({ request, onAnswer }: {
 
       {request.method === "select" ? (
         <div className="scroll-y">
-          {(request.options ?? []).map((option, index) => (
+          {choices.options.map((option, index) => (
             // Displayed without styling, answered with the original string:
             // the extension compares against exactly what it sent.
             <ListRowButton key={`${index}:${option}`} onClick={() => onAnswer({ value: option })}>
@@ -75,12 +87,14 @@ export function DialogSheet({ request, onAnswer }: {
         </div>
       ) : null}
 
-      {request.method === "input" ? (
+      {request.method === "input" || other ? (
         <div className="field">
           <input
-            autoFocus
+            // Beside options the keyboard would cover what there is to pick.
+            autoFocus={!other}
+            aria-label={other ? "Other answer" : title}
             value={text}
-            placeholder={request.placeholder ?? ""}
+            placeholder={other ? "Other" : request.placeholder ?? ""}
             onChange={(event) => setText(event.target.value)}
           />
         </div>
@@ -92,11 +106,20 @@ export function DialogSheet({ request, onAnswer }: {
         </div>
       ) : null}
 
-      {request.method === "input" || request.method === "editor" ? (
+      {answerable && (typed || onLater) ? (
         <div className="row">
-          <button type="submit" className="primary">
-            Send
-          </button>
+          {/* With Later in the header, declining needs its own button: the
+              agent gets "no answer" and carries on. */}
+          {onLater ? (
+            <button type="button" className="ghost" onClick={cancel}>
+              Don't answer
+            </button>
+          ) : null}
+          {typed ? (
+            <button type="submit" className="primary" disabled={other && !text.trim()}>
+              Send
+            </button>
+          ) : null}
         </div>
       ) : null}
     </>

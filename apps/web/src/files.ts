@@ -1,4 +1,6 @@
 import { createContext, useContext, useEffect, useState } from "react";
+import { FILE_SIZE_HEADER } from "@pios/protocol";
+import { basename } from "./format.ts";
 
 export interface FileAccess {
   /** HTTP origin of the daemon, or null while no endpoint is chosen. */
@@ -10,10 +12,29 @@ export interface FileAccess {
   cwd?: string;
 }
 
+/**
+ * Identity of an access, for effect dependencies.
+ *
+ * The chat re-renders on every streamed entry, and an effect keyed on the
+ * access object would refetch the file each time one arrives.
+ */
+export function accessKey(access: FileAccess): string {
+  return `${access.baseUrl}\u0000${access.deviceToken}\u0000${access.sessionId}\u0000${access.cwd ?? ""}`;
+}
+
 /** Query naming the project a file request is about. */
 export function projectQuery(access: FileAccess): string {
   const session = `session=${encodeURIComponent(access.sessionId)}`;
   return access.cwd ? `${session}&cwd=${encodeURIComponent(access.cwd)}` : session;
+}
+
+/** A project file as the daemon serves it. */
+export function fileUrl(access: FileAccess, path: string): string {
+  return `${access.baseUrl}/file?${projectQuery(access)}&path=${encodeURIComponent(path)}`;
+}
+
+export function authHeaders(access: FileAccess): Record<string, string> {
+  return { authorization: `Bearer ${access.deviceToken}` };
 }
 
 export const FileAccessContext = createContext<FileAccess | null>(null);
@@ -49,7 +70,7 @@ export function useFileObjectUrl(path: string | null): {
     access?.baseUrl && path
       ? path.startsWith(IMAGE_REF)
         ? `${access.baseUrl}/image?name=${encodeURIComponent(path.slice(IMAGE_REF.length))}`
-        : `${access.baseUrl}/file?${projectQuery(access)}&path=${encodeURIComponent(path)}`
+        : fileUrl(access, path)
       : null;
   const [url, setUrl] = useState<string | null>(() => (key ? (cache.get(key) ?? null) : null));
   const [error, setError] = useState<string | null>(null);
@@ -71,9 +92,7 @@ export function useFileObjectUrl(path: string | null): {
     setError(null);
     void (async () => {
       try {
-        const response = await fetch(key, {
-          headers: { authorization: `Bearer ${access.deviceToken}` },
-        });
+        const response = await fetch(key, { headers: authHeaders(access) });
         if (!response.ok) throw new Error(response.status === 404 ? "not found" : "unavailable");
         const objectUrl = URL.createObjectURL(await response.blob());
         cache.set(key, objectUrl);
@@ -92,18 +111,36 @@ export function useFileObjectUrl(path: string | null): {
 
 /** Saves a file from the project to this device. */
 export async function downloadFile(access: FileAccess, path: string): Promise<void> {
-  await saveToDevice(await fetchFile(access, path));
+  await saveToDevice(await (await openFile(access, path)).read());
 }
 
-export async function fetchFile(access: FileAccess, path: string): Promise<File> {
+/** A file whose headers have arrived and whose bytes have not been read yet. */
+export interface IncomingFile {
+  /** Null when the daemon did not declare it. */
+  size: number | null;
+  read(): Promise<File>;
+}
+
+/**
+ * Starts fetching a file and stops at its headers, so its size can be judged
+ * before any bytes move. Aborting `signal` drops the transfer.
+ */
+export async function openFile(
+  access: FileAccess,
+  path: string,
+  signal?: AbortSignal,
+): Promise<IncomingFile> {
   if (!access.baseUrl) throw new Error("not connected");
-  const url = `${access.baseUrl}/file?${projectQuery(access)}&path=${encodeURIComponent(path)}`;
-  const response = await fetch(url, {
-    headers: { authorization: `Bearer ${access.deviceToken}` },
-  });
+  const response = await fetch(fileUrl(access, path), { headers: authHeaders(access), signal });
   if (!response.ok) throw new Error(response.status === 404 ? "not found" : "unavailable");
-  const type = response.headers.get("content-type") ?? "application/octet-stream";
-  return new File([await response.arrayBuffer()], path.split("/").at(-1) || "download", { type });
+  const declared = response.headers.get(FILE_SIZE_HEADER);
+  return {
+    size: declared === null ? null : Number(declared),
+    async read() {
+      const type = response.headers.get("content-type") ?? "application/octet-stream";
+      return new File([await response.blob()], basename(path) || "download", { type });
+    },
+  };
 }
 
 export interface Uploaded {
@@ -145,16 +182,25 @@ export async function uploadFile(access: FileAccess, file: File, dir?: string): 
  * to a download.
  */
 export async function saveToDevice(file: File): Promise<void> {
-  const touch = typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
-  if (touch && navigator.canShare?.({ files: [file] })) {
+  if (prefersShareSheet(file)) {
     try {
       await navigator.share({ files: [file] });
       return;
     } catch (cause) {
-      if (cause instanceof DOMException && cause.name === "AbortError") return;
+      if (isDismissal(cause)) return;
     }
   }
   triggerDownload(file);
+}
+
+function prefersShareSheet(file: File): boolean {
+  const touch = typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
+  return touch && navigator.canShare?.({ files: [file] }) === true;
+}
+
+/** The user closing the share sheet is an answer, not a failure to fall back from. */
+function isDismissal(cause: unknown): boolean {
+  return cause instanceof DOMException && cause.name === "AbortError";
 }
 
 /**

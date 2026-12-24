@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { spawn, type ChildProcess } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { WebSocket, type ClientOptions } from "ws";
-import { WIRE_VERSION } from "@pios/protocol";
+import { FILE_SIZE_HEADER, WIRE_VERSION } from "@pios/protocol";
 import { HOST_OFFLINE_CLOSE_CODE, HOST_OFFLINE_HEADER } from "@pios/relay/codec";
 import { relayKeyPath, defaultConfig } from "../src/config.ts";
 import { enrollAtRelay, RelayConnector, RelayRejectedError } from "../src/relay-connector.ts";
@@ -223,6 +223,19 @@ test("large bodies cross in both directions byte for byte", async () => {
   const fetched = await fetch(`${relayUrl}/file?session=${session}&path=down.bin`, { headers: auth });
   assert.equal(fetched.status, 200);
   assert.deepEqual(new Uint8Array(await fetched.arrayBuffer()), download);
+});
+
+test("a download's size reaches the phone through the relay", async () => {
+  const cwd = mkdtempSync(join(scratch, "cwd-"));
+  const session = await openSession(harness, cwd);
+  writeFileSync(join(cwd, "sized.bin"), new Uint8Array(70_000));
+
+  const fetched = await fetch(`${relayUrl}/file?session=${session}&path=sized.bin`, {
+    headers: { authorization: `Bearer ${harness.deviceToken}` },
+  });
+
+  assert.equal(fetched.headers.get(FILE_SIZE_HEADER), "70000");
+  await fetched.arrayBuffer();
 });
 
 test("concurrent requests do not cross streams", async () => {

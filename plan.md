@@ -449,6 +449,12 @@ Two things worth carrying forward:
 
 ## Phase 10 - `apps/mobile` (Expo)
 
+Superseded on the `native-ios` branch by a native SwiftUI app in `apps/ios`
+(see its README): `PiOSCore` ports `protocol` + `client-core` to Swift and is
+tested against the same `spikes/traces` fixtures and a live sandbox daemon.
+Open there: files, git and terminal views, APNs, Live Activity. The Expo
+plan below is kept for reference.
+
 Only worth starting once the PWA is a daily driver and web push has proven the
 notification model.
 
@@ -484,6 +490,31 @@ notification model.
   forwards without interpreting, the client owns styling and sends taps back.
   Only worth it if third-party extensions want UI we refuse to ship ourselves.
   Phase 6 item 3 already covers the half that pi emits natively.
+
+## Phase 12 onward - Growing pios
+
+The picode branch, frozen at tag `picode-reference`, tried a native desktop
+stack with a keymap and a docked panel. It is reference only: port pieces
+from it per milestone, never merge it. Each milestone ships on its own, the
+phone gains no chrome unless it earns it, and the desktop starts as the list
+and the chat.
+
+0. Freeze picode - DONE. Tag `picode-reference`, this section, `todo.md`.
+1. Desktop app: Electron window on the daemon's own origin, list and chat
+   only, native notifications (`apps/desktop`).
+2. `ask_user` and a Needs you group - DONE. `packages/harness` loaded into
+   every session pios starts, questions wait a day, a Needs you group on web
+   and iOS, the question in the push, an Other answer beside the options.
+   Then per session, on the new session screen: Agent tools (on by default)
+   and Bare (just the model), kept by the daemon in `session-modes.json` so a
+   woken session starts the same.
+3. Batched `ask_user`: one card, one question at a time, back, review.
+4. Subagents: the `agent` tool, children folded under their parent.
+5. Artifacts: the panel tool as a chat card that opens a viewer.
+6. Desktop shortcuts and polish: about ten accelerators, no modes.
+7. Side panel: artifacts, on wide desktop windows only.
+8. Side panel: files, git, terminal, one kind per release.
+9. Later, by use: see `todo.md`.
 
 ## Unplanned
 - macOS / Windows daemon (path-handling pass + launchd unit).

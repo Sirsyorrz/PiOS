@@ -1,3 +1,4 @@
+import type { SessionMode } from "@pios/protocol";
 import { browserStorage } from "./storage.ts";
 
 /**
@@ -11,7 +12,17 @@ export interface Draft {
   id: string;
   cwd: string;
   trustProject: boolean;
+  /** How the session will start; absent on drafts from before modes, which means `full`. */
+  mode?: SessionMode;
   createdAt: number;
+}
+
+/** Where the composer keeps unsent text, per session id. */
+export const COMPOSER_TEXT_PREFIX = "pios.draft.";
+
+/** Nothing typed and nothing queued: leaving it loses no work. */
+export function isEmptyDraft(id: string, queued: number): boolean {
+  return queued === 0 && !(browserStorage.get(COMPOSER_TEXT_PREFIX + id) ?? "").trim();
 }
 
 const key = (machineId: string) => `pios.drafts.${machineId}`;

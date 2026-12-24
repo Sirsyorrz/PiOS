@@ -35,7 +35,7 @@ describe("file editing", () => {
     });
     const listing = (await response.json()) as { entries: { name: string; dir: boolean }[] };
     const names = listing.entries.map((e) => e.name);
-    assert.deepEqual(names.slice(0, 2), [".git", "src"], "directories first, nothing hidden");
+    assert.deepEqual(names.slice(0, 3), [".git", ".github", "src"], "directories first, nothing hidden");
     assert.ok(listing.entries.some((e) => e.name === "README.md" && !e.dir));
   });
 

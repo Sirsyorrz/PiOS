@@ -92,6 +92,11 @@ the phone:
    work from the installed app.
 3. In the installed app, turn on notifications in Settings.
 
+For the desktop app on the machine that runs the daemon, `pios-server pair
+--local` prints a `http://127.0.0.1:4111/#pt=...` link instead, so the app
+talks to the daemon directly rather than through the relay or the tailnet.
+Paste it into the app's pairing screen or File > Connect to a Machine.
+
 Device management:
 
 ```
@@ -113,9 +118,12 @@ as `~/.config/systemd/user/pios-server.service.d/override.conf`:
 | `PIOS_PUBLIC_URL` | unset | An https reverse proxy to the daemon, such as `tailscale serve`. Without this or the relay the app only works on this machine. |
 | `PIOS_BIND` | `127.0.0.1` | Listen address. The relay connector and `tailscale serve` both use loopback, so leave it. |
 | `PIOS_PORT` | `4111` | Listen port. |
+| `PIOS_HARNESS` | on | `off` stops the daemon loading `packages/harness` into the sessions it starts, which takes `ask_user` away from the agent everywhere. For one session, untick Agent tools on the new session screen instead. Sessions started in the TUI never have it. |
+| `PIOS_ASK_TIMEOUT_HOURS` | `24` | How long a question from `ask_user` waits for an answer before the agent is told there was none. |
 | `PIOS_DATA_DIR` | `~/.pios` | Device tokens (hashed), push keys, relay key, session index cache. |
 | `PIOS_SESSION_DIR` | `~/.pi/agent/sessions` | pi's session store. This is the session list. |
 | `PI_AGENT_DIR` | `~/.pi/agent` | pi's config: model scope and project trust. |
+| `PIOS_TERMINAL_IDLE_MINUTES` | `720` | A terminal with no device attached for this long is closed. `0` keeps it until it exits. |
 | `PIOS_HOST` | `subprocess` | `in-process` runs pi inside the daemon. One crash then takes every session down. |
 | `PIOS_WEB_DIR` | `apps/web/dist` | Built PWA to serve. |
 | `PIOS_PUSH_SUBJECT` | relay URL | VAPID subject for Web Push. |

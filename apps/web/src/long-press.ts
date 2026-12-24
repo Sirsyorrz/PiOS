@@ -5,13 +5,6 @@ const HOLD_MS = 450;
 /** A press that travels this far is a scroll, and scrolling must never fire. */
 const SLOP_PX = 10;
 
-/**
- * Handlers for a press-and-hold on one element.
- *
- * Pointer events rather than touch events, so a desktop right-click-free
- * long press works the same way; the context menu is suppressed because on
- * Android it lands in the middle of the hold.
- */
 export interface LongPressHandlers {
   onPointerDown?: (event: PointerEvent) => void;
   onPointerMove?: (event: PointerEvent) => void;
@@ -22,6 +15,13 @@ export interface LongPressHandlers {
   onClick?: (event: MouseEvent) => void;
 }
 
+/**
+ * Handlers for a press-and-hold on one element.
+ *
+ * Pointer events rather than touch events, so a desktop right-click-free
+ * long press works the same way; the context menu is suppressed because on
+ * Android it lands in the middle of the hold.
+ */
 export function useLongPress(onFire: (() => void) | undefined): LongPressHandlers {
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const origin = useRef<{ x: number; y: number } | null>(null);

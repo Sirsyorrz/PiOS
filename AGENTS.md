@@ -15,6 +15,7 @@ pnpm test
 pnpm -F <pkg> dev
 pnpm sandbox                  # live app + fake agent, prints a URL that pairs itself
 pnpm sandbox:shot --tap api   # phone-sized screenshots into .sandbox/shots
+swift test --package-path apps/ios/PiOSCore   # Swift core of the iOS app
 ```
 
 UI work goes through the sandbox (`packages/sandbox/README.md`): real daemon,
@@ -54,4 +55,5 @@ No pi reimplementation, no permission/approval layer, no network management.
 - Comments are short and explain *why*. No restating the code, no changelogs,
   no section numbers, no references to `spec.md` or `plan.md` from source.
   Code must read standalone; docs move, code stays.
-- No git write actions unless asked.
+- Before opening a PR, follow `CONTRIBUTING.md` (checks to run, PR format,
+  screenshots for UI changes).

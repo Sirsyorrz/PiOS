@@ -1,9 +1,9 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
 import type { TextFile } from "@pios/protocol";
-import { fetchFile, saveToDevice, uploadFile, type FileAccess } from "../files.ts";
+import { accessKey, uploadFile, type FileAccess } from "../files.ts";
 import {
   dropDraft,
+  isHiddenPath,
   loadDraft,
   loadShowDotfiles,
   loadTextFile,
@@ -16,11 +16,12 @@ import {
   searchFiles,
   type TreeListing,
 } from "../file-edit.ts";
-import { basename, byteSize, isolate, messageOf } from "../format.ts";
+import { basename, isolate, messageOf } from "../format.ts";
 import type { EditorHandle } from "./code-editor.tsx";
 import {
   ChevronLeftIcon,
   CloseIcon,
+  DownloadIcon,
   FileIcon,
   FolderIcon,
   RedoIcon,
@@ -28,17 +29,8 @@ import {
   UploadIcon,
   WrapIcon,
 } from "./icons.tsx";
-import { ListRowButton, ModalCard, PickerHeader, SearchField } from "./ui.tsx";
-
-/**
- * Identity of an access, for effect dependencies.
- *
- * The chat re-renders on every streamed entry, and an effect keyed on the
- * access object would refetch the file each time one arrives.
- */
-function accessKey(access: FileAccess): string {
-  return `${access.baseUrl}\u0000${access.deviceToken}\u0000${access.sessionId}\u0000${access.cwd ?? ""}`;
-}
+import { SaveSheet } from "./save-sheet.tsx";
+import { ListRowButton, SearchField } from "./ui.tsx";
 
 const CodeEditor = lazy(() =>
   import("./code-editor.tsx").then((module) => ({ default: module.CodeEditor })),
@@ -96,7 +88,7 @@ function FilePicker({ access, onPick, onClose }: {
   const [dir, setDir] = useState<string | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
   const [showDotfiles, setShowDotfiles] = useState(loadShowDotfiles);
-  const [saving, setSaving] = useState<string | null>(null);
+  const [savingToDevice, setSavingToDevice] = useState<string | null>(null);
   const [uploadNote, setUploadNote] = useState<string | null>(null);
   const [reloads, setReloads] = useState(0);
   const at = useRef(access);
@@ -122,10 +114,12 @@ function FilePicker({ access, onPick, onClose }: {
     setReloads((n) => n + 1);
   }
 
-  function toggleDotfiles(show: boolean) {
+  function rememberShowDotfiles(show: boolean) {
     saveShowDotfiles(show);
     setShowDotfiles(show);
   }
+
+  const shown = (path: string) => showDotfiles || !isHiddenPath(path);
 
   useEffect(() => {
     if (!query.trim()) return;
@@ -164,7 +158,7 @@ function FilePicker({ access, onPick, onClose }: {
           <input
             type="checkbox"
             checked={showDotfiles}
-            onChange={(event) => toggleDotfiles(event.target.checked)}
+            onChange={(event) => rememberShowDotfiles(event.target.checked)}
           />
           Show hidden
         </label>
@@ -196,25 +190,25 @@ function FilePicker({ access, onPick, onClose }: {
               </ListRowButton>
             ) : null}
             {listing?.entries
-              .filter((entry) => showDotfiles || !entry.name.startsWith("."))
+              .filter((entry) => shown(entry.name))
               .map((entry) => (
                 <ListRowButton
                   key={entry.path}
                   icon={entry.dir ? <FolderIcon /> : <FileIcon />}
                   onClick={() => (entry.dir ? setDir(entry.path) : onPick(entry.path))}
-                  onLongPress={entry.dir ? undefined : () => setSaving(entry.path)}
+                  onLongPress={entry.dir ? undefined : () => setSavingToDevice(entry.path)}
                 >
                   {isolate(entry.name)}
                 </ListRowButton>
               ))}
           </>
         ) : (
-          matches.map((match) => (
+          matches.filter(shown).map((match) => (
             <ListRowButton
               key={match}
               icon={<FileIcon />}
               onClick={() => onPick(match)}
-              onLongPress={() => setSaving(match)}
+              onLongPress={() => setSavingToDevice(match)}
             >
               {isolate(match)}
             </ListRowButton>
@@ -222,70 +216,10 @@ function FilePicker({ access, onPick, onClose }: {
         )}
       </div>
 
-      {saving ? (
-        <SaveSheet access={access} path={saving} onClose={() => setSaving(null)} />
+      {savingToDevice ? (
+        <SaveSheet access={access} path={savingToDevice} onClose={() => setSavingToDevice(null)} />
       ) : null}
     </section>
-  );
-}
-
-/**
- * Copying a file from the machine to this device.
- *
- * The bytes are fetched as soon as the sheet opens and handed over on a tap:
- * the share sheet only opens from a tap, and one that waited on the network
- * first no longer counts as one.
- */
-function SaveSheet({ access, path, onClose }: {
-  access: FileAccess;
-  path: string;
-  onClose: () => void;
-}) {
-  const [file, setFile] = useState<File | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const at = useRef(access);
-  at.current = access;
-  const key = accessKey(access);
-
-  useEffect(() => {
-    let live = true;
-    void fetchFile(at.current, path)
-      .then((fetched) => live && setFile(fetched))
-      .catch((cause: unknown) => live && setError(`Could not read it: ${messageOf(cause)}`));
-    return () => {
-      live = false;
-    };
-  }, [key, path]);
-
-  function save(ready: File) {
-    saveToDevice(ready)
-      .then(onClose)
-      .catch((cause: unknown) => setError(`Could not save it: ${messageOf(cause)}`));
-  }
-
-  return createPortal(
-    <ModalCard className="picker save-file" overlay>
-      <PickerHeader title="Save to device" onCancel={onClose} />
-      <div className="save-file-name">
-        <p className="line tail">{isolate(basename(path))}</p>
-        {error ? null : <p className="muted">{file ? byteSize(file.size) : "Fetching…"}</p>}
-      </div>
-      {error ? <p className="banner error">{error}</p> : null}
-      <div className="row">
-        <button type="button" onClick={onClose}>
-          Cancel
-        </button>
-        <button
-          type="button"
-          className="primary"
-          disabled={!file}
-          onClick={() => file && save(file)}
-        >
-          Save
-        </button>
-      </div>
-    </ModalCard>,
-    document.body,
   );
 }
 
@@ -306,6 +240,7 @@ function FileEditor({ access, path, onBrowse, onClose }: {
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [wrap, setWrap] = useState(loadWrapLines);
+  const [savingToDevice, setSavingToDevice] = useState(false);
   const handle = useRef<EditorHandle | null>(null);
   const at = useRef(access);
   at.current = access;
@@ -413,6 +348,14 @@ function FileEditor({ access, path, onBrowse, onClose }: {
         <button
           type="button"
           className="ghost icon"
+          aria-label="save to device"
+          onClick={() => setSavingToDevice(true)}
+        >
+          <DownloadIcon />
+        </button>
+        <button
+          type="button"
+          className="ghost icon"
           aria-label="wrap lines"
           aria-pressed={wrap}
           onClick={toggleWrap}
@@ -472,18 +415,19 @@ function FileEditor({ access, path, onBrowse, onClose }: {
 
       {editing && file?.editable ? (
         // Above the keyboard: the keys a code editor needs that a phone
-        // keyboard does not have.
+        // keyboard does not have. They keep focus, and so the keyboard, on
+        // the editor.
         <div className="file-keys row">
-          <button type="button" onClick={() => handle.current?.outdent()} aria-label="outdent">
+          <button type="button" onMouseDown={keepFocus} onClick={() => handle.current?.outdent()} aria-label="outdent">
             ⇤
           </button>
-          <button type="button" onClick={() => handle.current?.indent()} aria-label="indent">
+          <button type="button" onMouseDown={keepFocus} onClick={() => handle.current?.indent()} aria-label="indent">
             ⇥
           </button>
-          <button type="button" onClick={() => handle.current?.undo()} aria-label="undo">
+          <button type="button" onMouseDown={keepFocus} onClick={() => handle.current?.undo()} aria-label="undo">
             <UndoIcon />
           </button>
-          <button type="button" onClick={() => handle.current?.redo()} aria-label="redo">
+          <button type="button" onMouseDown={keepFocus} onClick={() => handle.current?.redo()} aria-label="redo">
             <RedoIcon />
           </button>
           <button
@@ -496,9 +440,15 @@ function FileEditor({ access, path, onBrowse, onClose }: {
           </button>
         </div>
       ) : null}
+
+      {savingToDevice ? (
+        <SaveSheet access={access} path={path} onClose={() => setSavingToDevice(false)} />
+      ) : null}
     </section>
   );
 }
+
+const keepFocus = (event: React.MouseEvent) => event.preventDefault();
 
 /** Paths are shown, stored and sent relative to the session directory. */
 function relativeTo(root: string, path: string): string {

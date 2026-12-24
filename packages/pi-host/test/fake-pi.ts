@@ -108,6 +108,21 @@ function askDialog(id: string): Promise<Record<string, unknown>> {
   });
 }
 
+/** What `ask_user` sends: a choice that names its own, long deadline. */
+function askQuestion(id: string): Promise<Record<string, unknown>> {
+  write({
+    type: "extension_ui_request",
+    id,
+    method: "select",
+    title: "Which database should the cache use?",
+    options: ["Redis", "SQLite", "Other (type an answer)"],
+    timeout: 24 * 3_600_000,
+  });
+  return new Promise((resolve) => {
+    answerDialog = resolve;
+  });
+}
+
 /** Pinned to a recorded trace of pi against an endpoint that only answers 429. */
 const RATE_LIMIT_ERROR = '429: {"message":"Rate limit reached for requests","type":"rate_limit"}';
 const RETRY_MAX = 2;
@@ -216,8 +231,9 @@ async function runTurn(text: string) {
     for (let n = 0; n < 6; n++) {
       const toolCallId = `${sessionId}-img-${Date.now()}-${n}`;
       const call = { type: "toolCall", id: toolCallId, name: "read", arguments: { path: `/tmp/shot${n}.png` } };
-      const assistant = { role: "assistant", content: [call], stopReason: "toolUse" };
-      write({ type: "message_start", message: { role: "assistant", content: [] } });
+      const stamp = Date.now();
+      const assistant = { role: "assistant", content: [call], stopReason: "toolUse", timestamp: stamp };
+      write({ type: "message_start", message: { role: "assistant", content: [], timestamp: stamp } });
       write({ type: "message_end", message: assistant });
       addEntry(assistant);
       write({ type: "tool_execution_start", toolCallId, toolName: "read", args: call.arguments });
@@ -234,6 +250,8 @@ async function runTurn(text: string) {
     }
   }
 
+  if (text.includes("TOOL_STORM")) await toolStorm(Number(/TOOL_STORM\s+(\d+)/.exec(text)?.[1] ?? 6));
+
   // pi closes a successful retry only once the next answer has landed.
   let retriedAttempts = 0;
   if (text.includes("RATE_LIMIT")) {
@@ -246,9 +264,20 @@ async function runTurn(text: string) {
     }
   }
 
-  const answer = text.includes("ASK_DIALOG") ? await askDialog(`${sessionId}-dialog`) : null;
-  const reply = answer ? `dialog: ${JSON.stringify(answer)}` : `echo: ${text}`;
-  write({ type: "message_start", message: { role: "assistant", content: [] } });
+  const answer = text.includes("ASK_DIALOG")
+    ? await askDialog(`${sessionId}-dialog`)
+    : text.includes("ASK_QUESTION")
+      ? await askQuestion(`${sessionId}-question`)
+      : null;
+  const reply = answer
+    ? `dialog: ${JSON.stringify(answer)}`
+    : text.includes("SHOW_ARGS")
+      ? `argv: ${argv.join(" ")}`
+      : `echo: ${text}`;
+  // Stamped once at the start and kept to the end, as pi does: clients tell
+  // two identical answers apart by it.
+  const stamp = Date.now();
+  write({ type: "message_start", message: { role: "assistant", content: [], timestamp: stamp } });
   write({
     type: "message_update",
     assistantMessageEvent: { type: "text_start", contentIndex: 0 },
@@ -268,7 +297,8 @@ async function runTurn(text: string) {
     assistantMessageEvent: { type: "text_end", contentIndex: 0, content: reply },
   });
 
-  const assistant = { role: "assistant", content: [{ type: "text", text: reply }] };
+  // Stamped like pi's own: clients tell two identical answers apart by it.
+  const assistant = { role: "assistant", content: [{ type: "text", text: reply }], timestamp: stamp };
   write({ type: "message_end", message: assistant });
   if (retriedAttempts > 0) write({ type: "auto_retry_end", success: true, attempt: retriedAttempts });
   addEntry(assistant);
@@ -276,6 +306,74 @@ async function runTurn(text: string) {
   write({ type: "agent_end", messages: [], willRetry: false });
   streaming = false;
   write({ type: "agent_settled" });
+}
+
+/**
+ * A working turn as pi streams it: each step thinks, says a line, calls a
+ * tool whose output grows while it runs, and persists both messages. The
+ * live rows are replaced by entries step after step, which is the churn a
+ * transcript has to keep still under a reader.
+ */
+async function toolStorm(steps: number) {
+  for (let step = 0; step < steps && !aborted; step++) {
+    const toolCallId = `${sessionId}-storm-${Date.now()}-${step}`;
+    const stamp = Date.now();
+    const thinking = `Step ${step + 1}: look at what the last command printed and decide what to run next. `.repeat(2);
+    const line = `Running step ${step + 1} of ${steps}.`;
+    const args = { command: `for i in $(seq 1 ${8 + step * 3}); do echo "step ${step + 1} line $i"; done` };
+    const call = { type: "toolCall", id: toolCallId, name: "bash", arguments: args };
+    const update = (event: Record<string, unknown>) => write({ type: "message_update", assistantMessageEvent: event });
+    write({ type: "message_start", message: { role: "assistant", content: [], timestamp: stamp } });
+    update({ type: "thinking_start", contentIndex: 0 });
+    for (const chunk of thinking.match(/.{1,12}/gs) ?? []) {
+      await sleep(15);
+      update({ type: "thinking_delta", contentIndex: 0, delta: chunk });
+    }
+    update({ type: "thinking_end", contentIndex: 0, content: thinking });
+    update({ type: "text_start", contentIndex: 1 });
+    for (const chunk of line.match(/.{1,6}/gs) ?? []) {
+      await sleep(15);
+      update({ type: "text_delta", contentIndex: 1, delta: chunk });
+    }
+    update({ type: "text_end", contentIndex: 1, content: line });
+    update({ type: "toolcall_start", contentIndex: 2 });
+    const argsText = JSON.stringify(args);
+    for (const chunk of argsText.match(/.{1,10}/gs) ?? []) {
+      await sleep(10);
+      update({ type: "toolcall_delta", contentIndex: 2, delta: chunk });
+    }
+    update({ type: "toolcall_end", contentIndex: 2, toolCall: call });
+    const assistant = {
+      role: "assistant",
+      content: [{ type: "thinking", thinking }, { type: "text", text: line }, call],
+      stopReason: "toolUse",
+      timestamp: stamp,
+    };
+    write({ type: "message_end", message: assistant });
+    addEntry(assistant);
+
+    write({ type: "tool_execution_start", toolCallId, toolName: "bash", args, startedAt: Date.now() });
+    const lines: string[] = [];
+    const total = 8 + step * 3;
+    for (let i = 1; i <= total && !aborted; i++) {
+      await sleep(80);
+      lines.push(`step ${step + 1} line ${i}`);
+      write({
+        type: "tool_execution_update",
+        toolCallId,
+        toolName: "bash",
+        partialResult: { content: [{ type: "text", text: lines.join("\n") }] },
+      });
+    }
+    const content = [{ type: "text", text: lines.join("\n") }];
+    write({ type: "tool_execution_end", toolCallId, toolName: "bash", result: { content }, isError: false });
+    const result = { role: "toolResult", toolCallId, toolName: "bash", content, isError: false, timestamp: Date.now() };
+    write({ type: "message_start", message: result });
+    write({ type: "message_end", message: result });
+    addEntry(result);
+    write({ type: "turn_end", message: assistant, toolResults: [result] });
+    write({ type: "turn_start" });
+  }
 }
 
 const catalogue = [
