@@ -1,5 +1,9 @@
 # todo
 
+## macOS app
+
+- improve scroll performance, as it's laggy
+
 ## Milestone 9 (later, by use)
 
 - pause option
