@@ -124,12 +124,14 @@ At parity with the PWA: pairing (paste, QR, `pios://`), multiple machines,
 the session list (search, paging, unread marks, docked sidebar or drawer),
 drafts, streaming chat with markdown, thinking, tool rows, diffs and images,
 the outbox, steer and follow-up, `!`/`!!`, `/` and `@` completion, photos
-from the library, camera or clipboard, extension dialogs and presentation,
-banners, model and thinking pickers, session commands, rewind, stats, the
+from the library, camera or clipboard, files attached from the Files app,
+extension dialogs and presentation, banners, model and
+thinking pickers, session commands, rewind, stats, the
 git view (changes, commit and amend, history, branches, stashes, fetch, pull,
 push), the file browser and editor (etag saves, conflicts, drafts kept on
-the device), the terminal (SwiftTerm on the daemon's PTY), plan usage, and
-export to the share sheet.
+the device, uploads into a folder, saving a file to the device), the
+terminal (SwiftTerm on the daemon's PTY), plan usage, and export
+to the share sheet.
 
 Different by necessity:
 

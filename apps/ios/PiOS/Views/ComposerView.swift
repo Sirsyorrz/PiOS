@@ -2,6 +2,7 @@ import PhotosUI
 import PiOSCore
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 /// Commands handled on the phone. Typed or picked, they never reach the model.
 private struct NativeCommand {
@@ -25,6 +26,15 @@ private let nativeCommands = [
     NativeCommand(name: "settings", hint: "Machine and app settings"),
 ]
 
+/// A file that is not a picture, copied into the project as soon as it is picked.
+private struct FileAttachment: Identifiable {
+    let id = UUID()
+    var name: String
+    /// Set once the daemon has it.
+    var path: String?
+    var failed = false
+}
+
 /// Compose, then send. Prompts go through the outbox, so composing offline
 /// works and a flaky connection never sends a message twice.
 ///
@@ -46,7 +56,9 @@ struct ComposerView: View {
     @State private var text = ""
     @State private var images: [ImageContent] = []
     @State private var picked: [PhotosPickerItem] = []
+    @State private var files: [FileAttachment] = []
     @State private var showLibrary = false
+    @State private var showFiles = false
     @State private var showCamera = false
     @State private var fileMatches: [String] = []
     /// Length the text had when it first wrapped beside the buttons. The full
@@ -65,7 +77,7 @@ struct ComposerView: View {
         VStack(spacing: 6) {
             suggestions
             VStack(alignment: .leading, spacing: 4) {
-                if !images.isEmpty { attachments }
+                if !images.isEmpty || !files.isEmpty { attachments }
                 layout {
                     // Attaching is part of writing, so it stays while typing.
                     if typing { attachMenu }
@@ -105,6 +117,12 @@ struct ComposerView: View {
             if open, !isDraft { model.client.listCommands(sessionId) }
         }
         .photosPicker(isPresented: $showLibrary, selection: $picked, maxSelectionCount: 6, matching: .images)
+        .fileImporter(isPresented: $showFiles, allowedContentTypes: [.data], allowsMultipleSelection: true) { result in
+            switch result {
+            case let .success(picked): attach(picked)
+            case let .failure(failure): model.toast = failure.localizedDescription
+            }
+        }
         .fullScreenCover(isPresented: $showCamera) {
             CameraPicker { data in
                 if let image = encodeForPrompt(data) { images.append(image) }
@@ -115,8 +133,13 @@ struct ComposerView: View {
     }
 
     private var isEmpty: Bool {
-        text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && images.isEmpty
+        text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && images.isEmpty && uploaded.isEmpty
     }
+
+    private var uploaded: [String] { files.compactMap(\.path) }
+    private var uploading: Bool { files.contains { $0.path == nil && !$0.failed } }
+    /// A file still on its way would be missing from the prompt.
+    private var canSend: Bool { !isEmpty && !uploading }
 
     private var isShell: Bool { text.hasPrefix("!") }
 
@@ -159,6 +182,7 @@ struct ComposerView: View {
             if UIImagePickerController.isSourceTypeAvailable(.camera) {
                 Button { showCamera = true } label: { Label("Take Photo", systemImage: "camera") }
             }
+            Button { showFiles = true } label: { Label("Choose Files", systemImage: "folder") }
             Button { pasteImage() } label: { Label("Paste Image", systemImage: "doc.on.clipboard") }
                 .disabled(!UIPasteboard.general.hasImages)
         } label: {
@@ -179,15 +203,15 @@ struct ComposerView: View {
                 sendGlyph
                     .foregroundStyle(Theme.onAccent)
                     .padding(6)
-                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.accent.opacity(isEmpty ? 0.4 : 1)))
+                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.accent.opacity(canSend ? 1 : 0.4)))
             } primaryAction: {
                 send(behavior: behavior)
             }
-            .disabled(isEmpty)
+            .disabled(!canSend)
         } else {
             Button { send(behavior: nil) } label: { sendGlyph }
                 .primaryButton()
-                .disabled(isEmpty)
+                .disabled(!canSend)
         }
     }
 
@@ -282,10 +306,43 @@ struct ComposerView: View {
                             }
                     }
                 }
+                ForEach(files) { file in fileChip(file) }
             }
             .padding(.top, 4)
             .padding(.horizontal, 4)
         }
+    }
+
+    private func fileChip(_ file: FileAttachment) -> some View {
+        HStack(spacing: 6) {
+            if file.failed {
+                Image(systemName: "exclamationmark.triangle").foregroundStyle(Theme.error)
+            } else if file.path == nil {
+                ProgressView().controlSize(.small)
+            } else {
+                Image(systemName: fileSymbol(file.name)).foregroundStyle(Theme.muted)
+            }
+            Text(file.name)
+                .foregroundStyle(file.failed ? Theme.error : Theme.text)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .frame(maxWidth: 180)
+                .fixedSize(horizontal: true, vertical: false)
+            Button { files.removeAll { $0.id == file.id } } label: {
+                Image(systemName: "xmark").font(.system(size: 11, weight: .semibold))
+                    .frame(width: 32, height: 36)
+                    .contentShape(Rectangle())
+            }
+            .foregroundStyle(Theme.muted)
+            .accessibilityLabel("Remove \(file.name)")
+        }
+        .font(.system(size: 13))
+        .padding(.leading, 10)
+        .frame(height: 36)
+        .background(Theme.hover, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(file.failed ? Theme.error : .clear))
+        .accessibilityElement(children: .contain)
+        .accessibilityValue(file.failed ? "Failed" : file.path == nil ? "Uploading" : "Attached")
     }
 
     // MARK: Suggestions
@@ -383,17 +440,50 @@ struct ComposerView: View {
         picked = []
     }
 
+    /// A picture the model can look at goes inline; anything else is uploaded.
+    private func attach(_ urls: [URL]) {
+        for url in urls {
+            if let image = readImage(url) { images.append(image) } else { upload(url) }
+        }
+    }
+
+    private func readImage(_ url: URL) -> ImageContent? {
+        guard UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) == true else { return nil }
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        return (try? Data(contentsOf: url)).flatMap { encodeForPrompt($0) }
+    }
+
+    private func upload(_ url: URL) {
+        let file = FileAttachment(name: url.lastPathComponent)
+        files.append(file)
+        let project = model.project(sessionId)
+        Task {
+            var path: String?
+            do {
+                guard let api = model.api else { throw URLError(.notConnectedToInternet) }
+                path = try await api.upload(project, file: url).relativePath
+            } catch {
+                model.toast = "\(file.name) was not uploaded: \(error.localizedDescription)"
+            }
+            guard let index = files.firstIndex(where: { $0.id == file.id }) else { return }
+            files[index].path = path
+            files[index].failed = path == nil
+        }
+    }
+
     private func send(behavior: StreamingBehavior?) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty || !images.isEmpty else { return }
+        guard canSend else { return }
+        let bare = images.isEmpty && uploaded.isEmpty
 
-        if images.isEmpty, runNative(trimmed) {
+        if bare, runNative(trimmed) {
             clearInput()
             return
         }
         // `!` runs a shell command into the conversation, `!!` for the reader
         // alone. Never queued: replayed later it would hit a tree that moved.
-        if trimmed.hasPrefix("!"), images.isEmpty {
+        if trimmed.hasPrefix("!"), bare {
             guard !isDraft else {
                 model.toast = "Send a prompt first: a draft has no shell yet."
                 return
@@ -409,9 +499,10 @@ struct ComposerView: View {
             return
         }
 
-        model.send(sessionId: sessionId, text: trimmed, images: images, behavior: view.running ? (behavior ?? self.behavior) : nil)
+        model.send(sessionId: sessionId, text: promptText(trimmed, attaching: uploaded), images: images, behavior: view.running ? (behavior ?? self.behavior) : nil)
         clearInput()
         images = []
+        files = []
         onSent()
     }
 
