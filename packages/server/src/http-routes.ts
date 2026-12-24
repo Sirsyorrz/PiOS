@@ -12,7 +12,7 @@ import { gitAction, parseGitAction } from "./git-actions.ts";
 import { invalidateFileIndex, searchFiles } from "./file-index.ts";
 import { MAX_EDIT_BYTES, readTextFile, writeTextFile } from "./file-edit.ts";
 import { containedPath } from "./paths.ts";
-import { prepareUploadDir, receiveUpload } from "./uploads.ts";
+import { prepareUploadDir, receiveUpload, UPLOADS_DIR } from "./uploads.ts";
 import { IMAGE_CONTENT_TYPES, type ImageStore } from "./image-store.ts";
 import type { PushStore } from "./push.ts";
 import { SERVER_VERSION, type ServerConfig } from "./config.ts";
@@ -578,6 +578,10 @@ async function upload(
   if (requestedDir) {
     const info = dir ? await stat(dir).catch(() => null) : null;
     if (!info?.isDirectory()) return json(res, 404, { error: "not_found" });
+  } else if (!containedPath(root, UPLOADS_DIR)) {
+    // A repository can ship this folder as a symlink out of the project, and
+    // old files in it are deleted.
+    return json(res, 404, { error: "not_found" });
   }
 
   // Refused before a byte is read: the phone learns now, not after sending
@@ -594,7 +598,8 @@ async function upload(
   invalidateFileIndex(root);
   json(res, 200, {
     path: outcome.path,
-    relativePath: relative(root, outcome.path),
+    // The path is already resolved, so the root has to be too.
+    relativePath: relative(containedPath(root, ".") ?? root, outcome.path),
     bytes: outcome.bytes,
   });
 }
