@@ -10,17 +10,16 @@ root=$(cd ../.. && pwd)
 mkdir -p build
 rm -rf build/shots build/mac-ui.xcresult
 
-# /var is a link on a Mac, and the daemon compares real paths.
-TMPDIR=$(cd "${TMPDIR:-/tmp}" && pwd -P)
-export TMPDIR
+# The daemon starts sessions under home only, so the sandboxes go there.
+work=$(mktemp -d "$HOME/.pios-uitest.XXXXXX")
 
 pids=()
-trap 'kill "${pids[@]}" 2>/dev/null || true' EXIT
+trap 'kill "${pids[@]}" 2>/dev/null || true; sleep 1; rm -rf "$work"' EXIT
 
 # start NAME SCENARIO PORT: exports the link the tests pair with.
 start() {
   local log="build/sandbox-$1.log" link=""
-  (cd "$root" && PIOS_SANDBOX_PORT=$3 exec node_modules/.bin/tsx packages/sandbox/src/cli.ts --scenario "$2" --no-web) >"$log" 2>&1 &
+  (cd "$root" && TMPDIR="$work" PIOS_SANDBOX_PORT=$3 exec node_modules/.bin/tsx packages/sandbox/src/cli.ts --scenario "$2" --no-web) >"$log" 2>&1 &
   pids+=($!)
   for _ in $(seq 60); do
     link=$(sed -n 's/^ *native *//p' "$log")
