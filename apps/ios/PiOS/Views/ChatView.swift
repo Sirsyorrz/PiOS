@@ -87,7 +87,7 @@ struct ChatView: View {
                         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { tail.update(bottom: $0) }
                 }
                 .coordinateSpace(.named(transcriptSpace))
-                .background(ScrollViewFinder { tail.scrollView = $0 })
+                .background(ScrollViewFinder(onUserScroll: { tail.userScrolled() }) { tail.scrollView = $0 })
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
                 .frame(maxWidth: 760)
@@ -426,6 +426,16 @@ final class TailProbe {
     /// A row is about to open or close at the reader's hand.
     var rowToggling: () -> Void = {}
 
+    private var userScrolledAt: TimeInterval = -.infinity
+    /// A mouse wheel or a dragged scroll bar, which go through no scroll
+    /// phase and would otherwise pass for a layout shift to be undone.
+    var userScrolling: Bool { ProcessInfo.processInfo.systemUptime - userScrolledAt < 0.3 }
+
+    func userScrolled() {
+        userScrolledAt = ProcessInfo.processInfo.systemUptime
+        changed()
+    }
+
     /// Content below the visible area; negative is blank space past the
     /// end. Nil before both have been laid out.
     var below: CGFloat? {
@@ -564,11 +574,13 @@ private struct EdgeScroll: ViewModifier {
 
     private func hold() {
         let below = tail.below
+        if tail.userScrolling {
+            follow(near: below)
+            return
+        }
         switch phase {
         case .tracking, .interacting, .decelerating:
-            let near = below.map { $0 <= bottomSlack } ?? false
-            if following != near { following = near }
-            burst = Burst()
+            follow(near: below)
             return
         case .animating:
             return
@@ -597,6 +609,13 @@ private struct EdgeScroll: ViewModifier {
             return
         }
         position.scrollTo(id: target, anchor: .bottom)
+    }
+
+    /// The reader's own scrolling decides whether the end is followed.
+    private func follow(near below: CGFloat?) {
+        let near = below.map { $0 <= bottomSlack } ?? false
+        if following != near { following = near }
+        burst = Burst()
     }
 
     /// The reader is reading a row, not the end any more. The position's

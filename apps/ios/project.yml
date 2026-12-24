@@ -110,13 +110,29 @@ targets:
           NSAllowsLocalNetworking: true
         NSLocalNetworkUsageDescription: Reach a PiOS daemon on your local network during development.
 
+  PiOSMacUITests:
+    type: bundle.ui-testing
+    platform: macOS
+    sources: [PiOSMacUITests]
+    dependencies:
+      - target: PiOSMac
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.pios.mac.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGN_IDENTITY: "-"
+
 schemes:
   PiOSMac:
     build:
       targets:
         PiOSMac: all
+        PiOSMacUITests: [test]
     run:
       config: Debug
+    test:
+      config: Debug
+      targets: [PiOSMacUITests]
     archive:
       config: Release
   PiOS:

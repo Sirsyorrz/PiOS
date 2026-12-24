@@ -3,6 +3,8 @@ import UIKit
 
 /// Hands over the UIKit scroll view a SwiftUI one is drawn with.
 struct ScrollViewFinder: UIViewRepresentable {
+    /// Unused: every scroll here is a touch, which has a scroll phase.
+    var onUserScroll: () -> Void = {}
     let found: (UIScrollView) -> Void
 
     func makeUIView(context: Context) -> Finder {
