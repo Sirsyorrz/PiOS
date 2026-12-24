@@ -113,32 +113,6 @@ final class TourTests: XCTestCase {
         shot("07-question-put-off")
     }
 
-    func testFiles() throws {
-        try launch("CHAT")
-        open("api")
-        // A file any Mac has, that is neither a picture nor in a sandbox.
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.writeObjects([NSURL(fileURLWithPath: "/etc/hosts")])
-        app.typeKey("v", modifierFlags: .command)
-        XCTAssertTrue(button("Remove hosts").waitForExistence(timeout: 10))
-        sleep(2)
-        app.typeText("read this")
-        shot("50-attached")
-        app.typeKey(.return, modifierFlags: [])
-        waitForText(".pios-uploads/hosts", timeout: 15)
-        shot("51-sent")
-
-        app.typeKey("3", modifierFlags: .command)
-        XCTAssertTrue(button(".pios-uploads").waitForExistence(timeout: 10))
-        app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Folder actions")).firstMatch.click()
-        sleep(1)
-        shot("52-folder-menu")
-        app.menuItems["Show Hidden"].firstMatch.click()
-        sleep(1)
-        XCTAssertFalse(button(".pios-uploads").exists, "still shows hidden files")
-        shot("53-hidden-off")
-    }
-
     func testScreens() throws {
         try launch("GIT")
         open("feature/git-view")
@@ -192,6 +166,32 @@ final class TourTests: XCTestCase {
         sleep(2)
         XCTAssertEqual(app.windows.count, 2, "settings is a window of its own")
         shot("16-settings")
+    }
+
+    func testFiles() throws {
+        try launch("FILES")
+        open("editor")
+        // A file any Mac has, that is neither a picture nor in a sandbox.
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.writeObjects([NSURL(fileURLWithPath: "/etc/hosts")])
+        app.typeKey("v", modifierFlags: .command)
+        XCTAssertTrue(button("Remove hosts").waitForExistence(timeout: 10))
+        sleep(2)
+        app.typeText("read this")
+        shot("50-attached")
+        app.typeKey(.return, modifierFlags: [])
+        waitForText(".pios-uploads/hosts", timeout: 15)
+        shot("51-sent")
+
+        app.typeKey("3", modifierFlags: .command)
+        XCTAssertTrue(button(".pios-uploads").waitForExistence(timeout: 10))
+        app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Folder actions")).firstMatch.click()
+        sleep(1)
+        shot("52-folder-menu")
+        app.menuItems["Show Hidden"].firstMatch.click()
+        sleep(1)
+        XCTAssertFalse(button(".pios-uploads").exists, "still shows hidden files")
+        shot("53-hidden-off")
     }
 
     func testMarkdown() throws {
